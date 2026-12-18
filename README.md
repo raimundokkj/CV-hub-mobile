@@ -1,1 +1,3928 @@
-# CV-hub-mobile
+--[[
+=====================================================================
+  (Gakuran) — AUTO PARRY + AUTO COUNTER  (client-side, "safe" mode)
+=====================================================================
+  O que este script faz:
+   * AUTO PARRY  -> usa o próprio módulo cliente do jogo
+                    (CombatSystemClient.Combat.Base.Block):
+                    chama Block.Block() / Block.Unblock(), que são
+                    exatamente as funções que o bind de F (BlockInput)
+                    do jogo chama. Nada de FireServer na mão.
+   * AUTO COUNTER-> dispara o M2 do jogador quando um inimigo começa o
+                    crit (M2) dele: tenta a tecla R (input real) e, se
+                    não confirmar, chama o próprio M2.OnM2Activated() do
+                    jogo (com a identidade do thread ajustada para 2).
+                    O delay é configurado em MILISSEGUNDOS (CounterDelayMs).
+
+  FOV (campo de visão):
+   * ParryFOV e CounterFOV vão de 30 a 360 graus (direção da câmera).
+     Se o inimigo (M1 ou crit/M2) estiver fora do FOV, o parry/counter
+     correspondente não é ativado. 360 = qualquer direção.
+   * No momento de prender o Block, o range/FOV só é revalidado para M1;
+     o crit (M2) costuma ter dash/lunge e windup longo, então range/FOV
+     do crit são checados no início dele.
+
+  Como detecta os golpes (só escuta os eventos que o servidor já
+  manda para todo mundo — não modifica nada do jogo):
+   * "M1Windup" (CombatBroadcastURE) -> traz o instante exato (tempo
+     de servidor) em que o M1 do inimigo vai acertar.
+   * "StyleCritWindup" (CombatBroadcastURE) -> traz speed, windup e
+     floor do crit do inimigo. Dá para calcular quando a hitbox abre:
+     max(windup, floor) segundos depois do início.
+   * Fallback: atributo "M2Cooldown" no personagem do inimigo (caso o
+     pacote do evento unreliable se perca).
+
+  Regras do jogo que o script respeita (extraídas do cliente):
+   * Janela de perfect block = 0.125s após o Block.Activated chegar
+     no servidor (CombatConfig.Block.PerfectBlockWindow).
+   * Block.lua já tem throttle (0.033s), cooldown (BlockCooldown),
+     checagens de Equip/Ragdoll/Stunned/GuardBroken/ParryAttackLockout,
+     etc. Então só chamamos Block.Block() perto do golpe.
+   * M2.OnM2Activated() já recusa se estiver Blocking, em cooldown,
+     stunado, etc.
+
+  Teclas (mude em CONFIG):
+   * F7 = liga/desliga Auto Parry
+   * F8 = liga/desliga Auto Counter
+   * F6 = liga/desliga os dois
+=====================================================================
+]]
+
+-- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
+-- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
+local function cvhubInitMenuLayout(deps)
+    local state = deps.state
+    local main = deps.main
+    local uis = deps.uis
+    local ws = deps.workspace
+    local scaleObj = deps.new("UIScale", { Scale = 1, Parent = main })
+    local m = {
+        bar = nil,
+        btns = {},
+        parryHeld = false,
+        moved = false,
+        lastW = -1,
+        lastH = -1,
+        scaleObj = scaleObj,
+    }
+    state.mobile = m
+    m.updateLayout = function(force)
+        local cam = ws.CurrentCamera
+        local vp = cam and cam.ViewportSize or uis.ViewportSize
+        if not vp then return end
+        local vw = tonumber(vp.X) or 1280
+        local vh = tonumber(vp.Y) or 720
+        if vw <= 0 or vh <= 0 then return end
+        if not force and vw == m.lastW and vh == m.lastH then return end
+        m.lastW, m.lastH = vw, vh
+        local isTouch = uis.TouchEnabled == true
+        local topInset = isTouch and 44 or 0
+        local scale = math.clamp((vw - 16) / 336, 0.55, 1)
+        local availH = math.max(180, vh - topInset - 16)
+        local logicalH = math.min(474, availH / scale)
+        scaleObj.Scale = scale
+        main.Size = UDim2.new(0, 336, 0, logicalH)
+        local absW = 336 * scale
+        local absH = logicalH * scale
+        if not m.moved then
+            local px = (vw - absW) * 0.5
+            local py = topInset + math.max(0, (vh - topInset - absH) * 0.5)
+            main.Position = UDim2.new(0, math.floor(px + 0.5), 0, math.floor(py + 0.5))
+        else
+            local curX = (main.Position and main.Position.X and main.Position.X.Offset) or 0
+            local curY = (main.Position and main.Position.Y and main.Position.Y.Offset) or 0
+            local maxX = math.max(0, vw - absW)
+            local maxY = math.max(topInset, vh - absH)
+            main.Position = UDim2.new(
+                0, math.floor(math.clamp(curX, 0, maxX) + 0.5),
+                0, math.floor(math.clamp(curY, topInset, maxY) + 0.5)
+            )
+        end
+    end
+    m.updateLayout(true)
+    return m
+end
+
+local function cvhubSetupMobile(deps)
+    local state = deps.state
+    local config = deps.config
+    local theme = deps.theme
+    local menuGui = deps.menuGui
+    local new = deps.new
+    local addRefresh = deps.addRefresh
+    local track = deps.track
+    local log = deps.log
+    local uis = deps.uis
+    local mobile = state.mobile
+    if not mobile then return end
+
+    local bar = new("Frame", {
+        Name = "MobileQuickBar",
+        Position = UDim2.new(1, -310, 0, 52),
+        Size = UDim2.new(0, 302, 0, 50),
+        BackgroundColor3 = theme.bg,
+        BackgroundTransparency = 0.10,
+        BorderSizePixel = 0,
+        Visible = config.MobileControls ~= false,
+        ZIndex = 40,
+        Parent = menuGui,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = bar
+    new("UIStroke", { Color = theme.stroke, Thickness = 1, Transparency = 0.25 }).Parent = bar
+    mobile.bar = bar
+
+    local handle = new("TextButton", {
+        Name = "DragHandle",
+        Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(0, 20, 1, 0),
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 15,
+        TextColor3 = theme.subtext,
+        Text = "≡",
+        ZIndex = 42,
+        Parent = bar,
+    })
+
+    local function makeBtn(key, label, x)
+        local b = new("TextButton", {
+            Name = "MobileBtn_" .. key,
+            Position = UDim2.new(0, x, 0, 7),
+            Size = UDim2.new(0, 52, 0, 36),
+            BackgroundColor3 = theme.panel,
+            AutoButtonColor = true,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextColor3 = theme.subtext,
+            Text = label,
+            ZIndex = 42,
+            Parent = bar,
+        })
+        new("UICorner", { CornerRadius = UDim.new(0, 8) }).Parent = b
+        new("UIStroke", { Color = theme.stroke, Thickness = 1, Transparency = 0.4 }).Parent = b
+        mobile.btns[key] = b
+        return b
+    end
+
+    local btnAll     = makeBtn("all",     "TUDO",    22)
+    local btnParry   = makeBtn("parry",   "PARRY",   77)
+    local btnCounter = makeBtn("counter", "COUNTER", 132)
+    local btnAPB     = makeBtn("apb",     "APB",     187)
+    local btnDsync   = makeBtn("dsync",   "DSYNC",   242)
+
+    local function setStyle(btn, on)
+        if not btn then return end
+        btn.BackgroundColor3 = on and theme.accent or theme.panel
+        btn.TextColor3 = on and theme.onAccent or theme.subtext
+    end
+
+    local function refresh()
+        if not bar then return end
+        bar.Visible = (config.MobileControls ~= false) and (uis.TouchEnabled == true)
+        setStyle(btnAll, config.AutoParry and config.AutoCounter)
+        setStyle(btnParry, config.AutoParry)
+        setStyle(btnCounter, config.AutoCounter)
+        setStyle(btnAPB, config.APBreaker)
+        setStyle(btnDsync, config.DSync)
+    end
+    mobile.refresh = refresh
+
+    btnAll.MouseButton1Click:Connect(function()
+        deps.triggerToggleAll()
+        refresh()
+    end)
+    btnCounter.MouseButton1Click:Connect(function()
+        deps.setAutoCounter(not config.AutoCounter)
+        log(("[Gakuran AC] Auto Counter: %s"):format(config.AutoCounter and "ON" or "OFF"))
+        refresh()
+    end)
+    btnAPB.MouseButton1Click:Connect(function()
+        deps.setAPBreaker(not config.APBreaker)
+        log(("[Gakuran AC] AP Breaker: %s"):format(config.APBreaker and "ON" or "OFF"))
+        refresh()
+    end)
+    btnDsync.MouseButton1Click:Connect(function()
+        deps.setDsync(not config.DSync)
+        log(("[Gakuran AC] Dsync: %s"):format(config.DSync and "ON" or "OFF"))
+        refresh()
+    end)
+
+    -- PARRY: Toggle = toque liga/desliga; Hold = segure o botao enquanto mira.
+    local parryHeld = false
+    btnParry.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            if config.ParryActivationMode == "hold" then
+                parryHeld = true
+                mobile.parryHeld = true
+                if not config.AutoParry then
+                    deps.setAutoParry(true)
+                    refresh()
+                end
+            end
+        end
+    end)
+    btnParry.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            if parryHeld then
+                parryHeld = false
+                mobile.parryHeld = false
+                if config.AutoParry then
+                    deps.setAutoParry(false)
+                    refresh()
+                end
+            end
+        end
+    end)
+    btnParry.MouseButton1Click:Connect(function()
+        if config.ParryActivationMode ~= "hold" then
+            deps.setAutoParry(not config.AutoParry)
+            log(("[Gakuran AC] Auto Parry: %s"):format(config.AutoParry and "ON" or "OFF"))
+            refresh()
+        end
+    end)
+    track(uis.InputEnded:Connect(function(input)
+        if parryHeld and (input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1) then
+            parryHeld = false
+            mobile.parryHeld = false
+            if config.AutoParry then
+                deps.setAutoParry(false)
+                refresh()
+            end
+        end
+    end))
+
+    -- Arrastar a barra pela alca "≡".
+    local mobileDrag = nil
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            mobileDrag = {
+                x = bar.AbsolutePosition.X,
+                y = bar.AbsolutePosition.Y,
+                px = input.Position.X,
+                py = input.Position.Y,
+            }
+        end
+    end)
+    track(uis.InputChanged:Connect(function(input)
+        if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local dx = input.Position.X - mobileDrag.px
+            local dy = input.Position.Y - mobileDrag.py
+            bar.Position = UDim2.new(0, math.floor(mobileDrag.x + dx + 0.5), 0, math.floor(mobileDrag.y + dy + 0.5))
+        end
+    end))
+    track(uis.InputEnded:Connect(function(input)
+        if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1) then
+            mobileDrag = nil
+        end
+    end))
+
+    addRefresh(refresh)
+    refresh()
+end
+
+local function CVHubMain()
+local ENV = (getgenv and getgenv()) or _G
+if ENV.GakuranAutoCombat and typeof(ENV.GakuranAutoCombat.Destroy) == "function" then
+    pcall(ENV.GakuranAutoCombat.Destroy)
+end
+
+-- ============================ CONFIG ===============================
+local CONFIG = {
+    -- Toggles iniciais
+    AutoParry   = true,
+    AutoCounter = true,
+
+    -- ----- SISTEMA DE RANGE / FOV -----
+    RangeCheckAtPress = true,   -- revalida distância e FOV na hora de prender o Block / disparar o M2
+    ShowRangeIndicator = true,  -- anéis no chão: vermelho = parry, azul = counter
+    ShowFOVIndicator = true,    -- mostra o FOV como um cone no chão (para o usuário ver/ajustar)
+
+    -- FOV (campo de visão em graus, 30 a 360) baseado na direção da câmera.
+    -- 360 = considera inimigos em qualquer direção. Se o inimigo (M1 ou crit/M2)
+    -- estiver FORA do FOV, o parry/counter correspondente NÃO é ativado.
+    ParryFOV = 360,             -- FOV do Auto Parry (M1 e crit M2)
+    CounterFOV = 360,           -- FOV do Auto Counter (crit M2 do inimigo)
+
+    -- Modo da tecla do Auto Parry:
+    --   "toggle" = aperta a tecla e alterna ON/OFF
+    --   "hold"   = só fica ON enquanto a tecla estiver segurada
+    ParryActivationMode = "toggle",
+
+    -- ----- AP BREAKER (spam de animação M1 para ativar o Auto Parry inimigo) -----
+    APBreaker = false,         -- liga/desliga o spam de animações falsas
+    APBreakerDelayMs = 150,    -- intervalo entre ativações do M1 (ms) - o jogo limita ~4-8/s
+
+    -- Teclas de atalho (Enum.KeyCode ou string, ex: "F7") - configuráveis em SETTINGS
+    ToggleParryKey   = "F7",
+    ToggleCounterKey = "F8",
+    ToggleAllKey     = "F6",    -- liga/desliga tudo (F9 fica livre para abrir o console do Roblox)
+    APBreakerKey     = "F10",   -- liga/desliga o AP Breaker
+    MenuKey          = "RightShift", -- abre/fecha o menu
+    ShowMenuOnStart  = true,
+
+    -- ----- AUTO PARRY -----
+    ParryM1   = true,          -- parar M1 dos inimigos
+    ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
+    ParryRange = 26,           -- distância máx. (studs) para considerar o inimigo
+    ParryLeadMs = 60,          -- ms ANTES do golpe para apertar o block
+                               -- (60 ms = meio da janela de perfect block de 125 ms)
+    BlockHoldAfterHitMs = 160, -- mantém o block apertado por + este tempo (ms) após o golpe
+
+    -- ----- AUTO COUNTER -----
+    CounterDelayMs = 100,      -- delay (ms) depois do início do crit inimigo p/ apertar M2
+    CounterRange = 36,         -- distância máx. do inimigo que disparou o crit
+    CounterMinIntervalMs = 600, -- intervalo mínimo (ms) entre tentativas automáticas de M2
+    CounterUseKeyPress = true, -- true = tenta a tecla R (input real) primeiro; false = vai direto no M2.OnM2Activated()
+    CounterKey = "R",          -- fallback de tecla caso não consiga ler o keybind "Heavy" do jogo
+    CounterMaxAttempts = 3,    -- tentativas se o M2 não confirmar (ex.: lockout curto após soltar o block)
+    CounterRetryDelayMs = 50,  -- espera (ms) entre tentativas
+
+    -- ----- TIMING / AJUSTES FINOS -----
+    -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
+    -- O script compensa isso automaticamente ao agendar o Block() e o
+    -- cálculo do crit (ver comentários no loop). PingCompensation é só
+    -- um multiplicador de segurança (1.0 = usa o ping reportado).
+    -- Se o parry sair tarde, aumente (ex: 1.2). Se sair cedo, diminua.
+    PingCompensation = 1.0,
+    CritFallbackWindupMs = 450, -- ms - usado só quando cai no fallback do atributo M2Cooldown
+    CritDefaultHitboxDurationMs = 150, -- ms - M2.HitboxDuration padrão (dividido pelo speed)
+
+    -- ----- CUSTOM (aparência do menu CV Hub) -----
+    HideDevConsole = false,    -- true = esconde o console do Roblox (F9); false = F9 abre normal
+    CustomAccent = Color3.fromRGB(255, 86, 86),        -- cor de destaque
+    CustomBackground = Color3.fromRGB(15, 17, 23),     -- fundo do menu
+    CustomPanel = Color3.fromRGB(26, 30, 41),          -- painéis/linhas
+    CustomGradient = true,                             -- degradê no fundo
+    CustomGradientColor = Color3.fromRGB(45, 15, 38),  -- cor final do degradê
+    CustomGradientAngle = 35,                          -- ângulo do degradê (graus)
+    CustomBackgroundTransparency = 0.0,                -- 0 = opaco, 0.5 = bem transparente
+
+    -- ----- DSYNC (dessincronização: oponentes veem você parado/lagado) -----
+    DSync = false,             -- liga/desliga o dsync
+    DSyncKey = "F11",          -- tecla para ligar/desligar o dsync
+    DSyncOffsetStuds = 2.0,    -- offset usado no truque de CFrame (studs)
+
+    -- ----- AUTO SAVE -----
+    AutoSave = true,           -- salva/carrega as configurações automaticamente
+
+    -- ----- MOBILE / TOUCH -----
+    MobileControls = true,     -- mostra a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) em dispositivos touch
+
+    Debug = true,              -- logs internos (memória) - NUNCA imprime no console do Roblox
+}
+
+-- ===================== CONFIG AUTO-SAVE (arquivo) ==================
+-- Salva o CONFIG em um arquivo no workspace do executor (CVHub_config.lua)
+-- e carrega automaticamente na próxima injeção, para não precisar configurar
+-- tudo de novo. Funciona com writefile/readfile/isfile/loadstring.
+local CONFIG_FILE = "CVHub_config.lua"
+
+local function cfgSerialize()
+    local lines = { "return {" }
+    local keys = {}
+    for k in pairs(CONFIG) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        local v = CONFIG[k]
+        local tv = type(v)
+        if tv == "boolean" then
+            lines[#lines + 1] = string.format("    [%q] = %s,", k, tostring(v))
+        elseif tv == "number" then
+            local n = v
+            if n ~= n or n == math.huge or n == -math.huge then
+                n = 0
+            end
+            lines[#lines + 1] = string.format("    [%q] = %.6f,", k, n)
+        elseif tv == "string" and #v <= 128 then
+            lines[#lines + 1] = string.format("    [%q] = %q,", k, v)
+        elseif typeof(v) == "Color3" then
+            lines[#lines + 1] = string.format(
+                "    [%q] = {__color = {%.6f, %.6f, %.6f}},",
+                k, v.R, v.G, v.B
+            )
+        end
+    end
+    lines[#lines + 1] = "}"
+    return table.concat(lines, "\n")
+end
+
+local function cfgApplyLoaded(data)
+    if type(data) ~= "table" then
+        return
+    end
+    for k, v in pairs(data) do
+        local default = CONFIG[k]
+        if default ~= nil then
+            if type(default) == "boolean" and type(v) == "boolean" then
+                CONFIG[k] = v
+            elseif type(default) == "number" and type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+                CONFIG[k] = v
+            elseif type(default) == "string" and type(v) == "string" and #v <= 64 and #v > 0 then
+                CONFIG[k] = v
+            elseif typeof(default) == "Color3" and type(v) == "table" and type(v.__color) == "table" then
+                local c = v.__color
+                CONFIG[k] = Color3.new(
+                    math.clamp(tonumber(c[1]) or 0, 0, 1),
+                    math.clamp(tonumber(c[2]) or 0, 0, 1),
+                    math.clamp(tonumber(c[3]) or 0, 0, 1)
+                )
+            end
+        end
+    end
+end
+
+local function cfgLoad()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return false
+    end
+    local okFile, exists = pcall(isfile, CONFIG_FILE)
+    if not okFile or not exists then
+        return false
+    end
+    local okRead, src = pcall(readfile, CONFIG_FILE)
+    if not okRead or type(src) ~= "string" or src == "" then
+        return false
+    end
+    local loader = (type(loadstring) == "function") and loadstring or load
+    if type(loader) ~= "function" then
+        return false
+    end
+    local okLoad, chunk = pcall(loader, src)
+    if not okLoad or type(chunk) ~= "function" then
+        return false
+    end
+    if type(setfenv) == "function" then
+        pcall(setfenv, chunk, {})
+    end
+    local okRun, data = pcall(chunk)
+    if not okRun or type(data) ~= "table" then
+        return false
+    end
+    cfgApplyLoaded(data)
+    return true
+end
+
+cfgLoad()
+
+local configSaverAlive = true
+local lastSavedConfigText = nil
+
+local function cfgSaveNow(force)
+    if type(writefile) ~= "function" then
+        return false
+    end
+    local okSer, text = pcall(cfgSerialize)
+    if not okSer or type(text) ~= "string" then
+        return false
+    end
+    if not force and text == lastSavedConfigText then
+        return true
+    end
+    local okWrite = pcall(writefile, CONFIG_FILE, text)
+    if okWrite then
+        lastSavedConfigText = text
+    end
+    return okWrite
+end
+
+task.spawn(function()
+    task.wait(0.2)
+    if CONFIG.AutoSave then
+        cfgSaveNow(true)
+    end
+    while configSaverAlive do
+        task.wait(0.5)
+        if CONFIG.AutoSave then
+            local okSer, text = pcall(cfgSerialize)
+            if okSer and type(text) == "string" and text ~= lastSavedConfigText then
+                cfgSaveNow(false)
+            end
+        end
+    end
+end)
+
+-- ============================ SERVICES =============================
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace        = game:GetService("Workspace")
+local ContextActionService = game:GetService("ContextActionService")
+local StarterGui       = game:GetService("StarterGui")
+local VirtualInputManager = nil
+do
+    local ok, svc = pcall(function()
+        return game:GetService("VirtualInputManager")
+    end)
+    if ok and svc then
+        VirtualInputManager = svc
+    else
+        local ok2, svc2 = pcall(function()
+            return game:FindService("VirtualInputManager")
+        end)
+        if ok2 and svc2 then
+            VirtualInputManager = svc2
+        end
+    end
+end
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Alguns executores expõem setthreadidentity/setidentity. Chamar funções de
+-- módulos do jogo (ex.: M2.OnM2Activated) de dentro do thread do executor
+-- pode dar "Cannot require a non-RobloxScript module from a RobloxScript";
+-- baixar a identidade para 2 (nível de LocalScript do jogo) durante a chamada
+-- faz os require() internos do módulo funcionarem.
+local identitySetter, identityGetter
+do
+    local setters = {
+        setthreadidentity, setidentity, set_thread_identity, set_identity, setThreadIdentity,
+    }
+    local getters = {
+        getthreadidentity, getidentity, get_thread_identity, get_identity, getThreadIdentity,
+    }
+    for i = 1, #setters do
+        if type(setters[i]) == "function" then
+            identitySetter = setters[i]
+            break
+        end
+    end
+    for i = 1, #getters do
+        if type(getters[i]) == "function" then
+            identityGetter = getters[i]
+            break
+        end
+    end
+    if not identitySetter and type(syn) == "table" then
+        for _, name in ipairs({ "set_thread_identity", "setthreadidentity" }) do
+            if type(syn[name]) == "function" then
+                identitySetter = syn[name]
+                break
+            end
+        end
+    end
+    if not identityGetter and type(syn) == "table" then
+        for _, name in ipairs({ "get_thread_identity", "getthreadidentity" }) do
+            if type(syn[name]) == "function" then
+                identityGetter = syn[name]
+                break
+            end
+        end
+    end
+end
+
+-- Muda a identidade do thread e retorna uma função para restaurar (ou nil se
+-- o executor não suportar).
+local function pushIdentity(level)
+    if not identitySetter then
+        return nil
+    end
+    local old = nil
+    if identityGetter then
+        local ok, v = pcall(identityGetter)
+        if ok and type(v) == "number" then
+            old = v
+        end
+    end
+    local ok = pcall(identitySetter, level)
+    if not ok then
+        return nil
+    end
+    return function()
+        pcall(identitySetter, old or 8)
+    end
+end
+
+-- Logs do script: mantidos apenas em memória, NUNCA vão para o console do
+-- Roblox (print/warn apareceriam no Developer Console / logs do cliente).
+local debugLogBuffer = {}
+local DEBUG_LOG_MAX = 60
+
+-- ================= BLOQUEIO DO CONSOLE DO ROBLOX (F9) ==============
+-- Os erros vermelhos de MaterialService/PBR são do próprio jogo e não da
+-- para apagar do log do engine; o jeito é manter o Developer Console do
+-- Roblox fechado/escondido. Isso esconde TODAS as mensagens no F9.
+local function hideDevConsole()
+    if not CONFIG.HideDevConsole then
+        return
+    end
+    pcall(StarterGui.SetCore, StarterGui, "DevConsoleVisible", false)
+    pcall(StarterGui.SetCore, StarterGui, "DeveloperConsoleVisible", false)
+end
+
+local devConsoleGuardAlive = true
+task.spawn(function()
+    while devConsoleGuardAlive do
+        hideDevConsole()
+        RunService.Heartbeat:Wait()
+    end
+end)
+
+local function log(...)
+    if not CONFIG.Debug then
+        return
+    end
+    local n = select("#", ...)
+    local msg = ""
+    if n == 1 then
+        msg = tostring((...))
+    elseif n > 1 then
+        local ok, formatted = pcall(string.format, tostring((...)), select(2, ...))
+        msg = ok and formatted or tostring((...))
+    end
+    debugLogBuffer[#debugLogBuffer + 1] = msg
+    if #debugLogBuffer > DEBUG_LOG_MAX then
+        table.remove(debugLogBuffer, 1)
+    end
+end
+
+-- ======================= MÓDULOS DO JOGO ===========================
+local CombatBase = ReplicatedStorage:WaitForChild("CombatSystemClient")
+    :WaitForChild("Combat")
+    :WaitForChild("Base")
+
+local okBlock, Block = pcall(require, CombatBase:WaitForChild("Block"))
+if not okBlock or type(Block) ~= "table" then
+    log("[Gakuran AC] Não consegui carregar o módulo Block do jogo:", Block)
+    Block = nil
+    CONFIG.AutoParry = false
+end
+
+local okM2, M2 = pcall(require, CombatBase:WaitForChild("M2"))
+if not okM2 or type(M2) ~= "table" then
+    log("[Gakuran AC] Não consegui carregar o módulo M2 do jogo:", M2)
+    M2 = nil
+    CONFIG.AutoCounter = false
+end
+
+local restoreM1 = pushIdentity(2)
+local okM1, M1 = pcall(require, CombatBase:WaitForChild("M1"))
+if restoreM1 then
+    restoreM1()
+end
+if not okM1 or type(M1) ~= "table" then
+    log("[Gakuran AC] Não consegui carregar o módulo M1 do jogo:", M1)
+    M1 = nil
+    CONFIG.APBreaker = false
+end
+
+-- Módulos extras do jogo (carregados sob demanda, com timeout, para nunca
+-- travar o carregamento do script). Usados para calcular o timing do M1 e
+-- localizar as animações de ataque (AP Breaker + Auto Parry por animação).
+local function safeRequirePath(root, names)
+    local obj = root
+    for i = 1, #names do
+        local child = obj:FindFirstChild(names[i])
+        if not child then
+            local okW, waited = pcall(function()
+                return obj:WaitForChild(names[i], 2)
+            end)
+            child = okW and waited or nil
+        end
+        if not child then
+            return nil
+        end
+        obj = child
+    end
+    local restore = pushIdentity(2)
+    local ok, mod = pcall(require, obj)
+    if restore then
+        restore()
+    end
+    if ok and type(mod) == "table" then
+        return mod
+    end
+    return nil
+end
+
+local CombatAnimationUtilsCache = nil
+local CombatConfigCache = nil
+local CombatUtilsCache = nil
+
+local function getCombatAnimationUtils()
+    if CombatAnimationUtilsCache == nil then
+        CombatAnimationUtilsCache = safeRequirePath(ReplicatedStorage, { "Shared", "Utils", "CombatAnimationUtils" }) or false
+    end
+    return CombatAnimationUtilsCache or nil
+end
+
+local function getCombatConfig()
+    if CombatConfigCache == nil then
+        CombatConfigCache = safeRequirePath(ReplicatedStorage, { "Shared", "Config", "CombatConfig" }) or false
+    end
+    return CombatConfigCache or nil
+end
+
+local function getCombatUtils()
+    if CombatUtilsCache == nil then
+        CombatUtilsCache = safeRequirePath(ReplicatedStorage, { "Packages", "CombatUtils" }) or false
+    end
+    return CombatUtilsCache or nil
+end
+
+-- ===================== CANAIS DE BROADCAST =========================
+local Network = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Network")
+local BroadcastURE = Network:WaitForChild("CombatBroadcastURE")       -- UnreliableRemoteEvent
+local ClientRemote = Network:WaitForChild("CombatClientRemoteEvent") -- RemoteEvent
+
+-- ============================ ESTADO ===============================
+local state = {
+    hits = {},                -- { t = hitServerTime, tail = s, kind = "M1"|"Crit", src = model, fallback = bool }
+    heldBlock = false,
+    blockStartedAt = 0,       -- serverNow() no momento em que chamamos Block()
+    blockReleaseAt = 0,       -- serverNow() estimado para soltar o block
+    pendingCounterAt = nil,   -- os.clock() do M2 agendado
+    pendingCounterSrc = nil,  -- personagem que disparou o crit (para revalidar o range)
+    pendingCounterFOV = nil,  -- FOV usado quando o counter foi agendado
+    counterPreferModule = false, -- após uma tecla R não confirmar, tenta o módulo M2 primeiro
+    counterAttempts = 0,      -- tentativas da tentativa de counter atual
+    counterSrc = nil,         -- alvo da tentativa atual
+    counterVerifyAt = nil,    -- os.clock() para verificar se o M2 pegou
+    counterBaseBusy = nil,    -- valor de CritBusyUntil antes da tentativa
+    lastCounterAt = -1e9,
+    lastCritBroadcast = setmetatable({}, { __mode = "k" }), -- [model] = os.clock()
+    lastM1Broadcast = setmetatable({}, { __mode = "k" }),   -- [model] = os.clock() (fallback animação)
+    apBreakerNextAt = 0,      -- os.clock() da próxima animação falsa
+    apBreakerCount = 0,       -- contador de animações falsas tocadas
+    apBreakerHolding = false, -- true enquanto o AP Breaker está ativo
+    apBreakerAnimIndex = 0,   -- índice do combo (1..4) da última animação falsa
+    apBreakerCurrentTrack = nil, -- track de animação falsa tocando agora
+    selfM1Windups = 0,        -- M1Windup do próprio personagem recebidos do servidor
+    lastSelfWindupAt = 0,     -- os.clock() do último M1Windup próprio
+    dsyncActive = false,      -- true enquanto o Dsync está ativo
+    dsyncLoc = nil,           -- CFrame "real" escondido dos oponentes
+    dsyncPrevLook = nil,      -- LookVector anterior (auto-pause em giro rápido)
+    dsyncHooked = false,      -- hook de __index instalado
+    dsyncOriginalIndex = nil, -- __index original do game
+    parries = 0,
+    counters = 0,
+}
+
+local conns = {}
+local function track(conn)
+    conns[#conns + 1] = conn
+    return conn
+end
+
+-- ============================ HELPERS ==============================
+local function serverNow()
+    return Workspace:GetServerTimeNow()
+end
+
+local function getPing()
+    local ok, p = pcall(function()
+        return LocalPlayer:GetNetworkPing()
+    end)
+    if ok and type(p) == "number" then
+        return p
+    end
+    return 0
+end
+
+local function getLocalChar()
+    local char = LocalPlayer.Character
+    if not char or not char.Parent then
+        return nil
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then
+        return nil
+    end
+    return char
+end
+
+local function getHRP(model)
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp:IsA("BasePart") then
+        return hrp
+    end
+    return nil
+end
+
+local function isAlive(model)
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil and hum.Health > 0
+end
+
+local function getDistance(a, b)
+    local ha, hb = getHRP(a), getHRP(b)
+    if not ha or not hb then
+        return nil
+    end
+    return (ha.Position - hb.Position).Magnitude
+end
+
+-- Converte configurações de tempo (todas em ms no CONFIG/menu) para segundos.
+local function msToSec(ms)
+    return math.max(0, (tonumber(ms) or 0) / 1000)
+end
+
+-- ==================== HELPERS DE ANIMAÇÃO / TIMING M1 ===============
+local M1_ANIM_NAMES = { "1stM1", "2ndM1", "3rdM1", "4thM1" }
+local APB_ANIM_NAMES = { "1stM1" } -- AP Breaker usa somente o 1stM1
+
+local function getStyleKey(model)
+    local CAU = getCombatAnimationUtils()
+    if CAU then
+        local ok, style = pcall(function()
+            local plr = Players:GetPlayerFromCharacter(model)
+            if plr then
+                return CAU.GetPlayerCombatStyle(plr)
+            end
+            return CAU.GetCombatStyleForCharacter(model)
+        end)
+        if ok and type(style) == "string" and style ~= "" then
+            return string.lower(style)
+        end
+    end
+    return "basic"
+end
+
+local function getAttackSpeed(model)
+    local CU = getCombatUtils()
+    if CU and type(CU.GetCharacterAttackSpeedMultiplier) == "function" then
+        local ok, spd = pcall(CU.GetCharacterAttackSpeedMultiplier, model)
+        if ok and type(spd) == "number" and spd > 0 then
+            return spd
+        end
+    end
+    return 1
+end
+
+local function getStyleAnimSpeed(model, combo, attackSpeed)
+    local CC = getCombatConfig()
+    if CC and type(CC.GetStyleM1AnimSpeed) == "function" then
+        local ok, s = pcall(CC.GetStyleM1AnimSpeed, getStyleKey(model), combo, attackSpeed)
+        if ok and type(s) == "number" and s > 0 then
+            return s
+        end
+    end
+    return 1
+end
+
+local function getM1HitWindup(model, combo)
+    local attackSpeed = getAttackSpeed(model)
+    local style = getStyleKey(model)
+    local CC = getCombatConfig()
+    if CC and type(CC.GetScaledStyleM1HitboxDelay) == "function" then
+        local ok, delay = pcall(CC.GetScaledStyleM1HitboxDelay, style, combo, attackSpeed)
+        if ok and type(delay) == "number" and delay > 0 then
+            return delay, attackSpeed, style
+        end
+    end
+    return 0.3 / attackSpeed, attackSpeed, style
+end
+
+local function getM1ComboFromAnimation(model, animationId)
+    local CAU = getCombatAnimationUtils()
+    if not CAU or type(animationId) ~= "string" or animationId == "" then
+        return nil
+    end
+    local ok, folder = pcall(CAU.GetCombatAnimsFolderForCharacter, model)
+    if not ok or not folder then
+        return nil
+    end
+    for i = 1, #M1_ANIM_NAMES do
+        local a = folder:FindFirstChild(M1_ANIM_NAMES[i])
+        if a and a:IsA("Animation") and a.AnimationId == animationId then
+            return i
+        end
+    end
+    return nil
+end
+
+-- ============================ FOV (VISÃO) ==========================
+-- Origem = posição do jogador; direção "para frente" no plano horizontal =
+-- direção da câmera (fallback: direção do personagem).
+local function getFovFrame()
+    local char = getLocalChar()
+    if not char then
+        return nil, nil
+    end
+    local hrp = getHRP(char)
+    if not hrp then
+        return nil, nil
+    end
+    local fwd = nil
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local lv = cam.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude > 0.05 then
+            fwd = flat.Unit
+        end
+    end
+    if not fwd then
+        local lv = hrp.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude > 0.05 then
+            fwd = flat.Unit
+        end
+    end
+    if not fwd then
+        fwd = Vector3.new(0, 0, -1)
+    end
+    return hrp.Position, fwd
+end
+
+-- Retorna true se targetModel está dentro do FOV (graus, 30..360).
+-- 360 (ou >= 359.5) = qualquer direção. O ângulo é medido na horizontal.
+local function isInFOV(targetModel, fovDeg)
+    if type(fovDeg) ~= "number" or fovDeg >= 359.5 then
+        return true
+    end
+    fovDeg = math.clamp(fovDeg, 1, 360)
+    local targetHRP = getHRP(targetModel)
+    if not targetHRP then
+        return false
+    end
+    local origin, fwd = getFovFrame()
+    if not origin or not fwd then
+        return false
+    end
+    local to = targetHRP.Position - origin
+    local flat = Vector3.new(to.X, 0, to.Z)
+    if flat.Magnitude < 0.001 then
+        return true
+    end
+    local cosAngle = math.clamp(fwd:Dot(flat.Unit), -1, 1)
+    return cosAngle >= math.cos(math.rad(fovDeg * 0.5)) - 1e-4
+end
+
+local function resolveCharacter(name)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    local plr = Players:FindFirstChild(name)
+    if plr and plr:IsA("Player") and plr.Character then
+        return plr.Character
+    end
+    local direct = Workspace:FindFirstChild(name)
+    if direct and direct:IsA("Model") then
+        return direct
+    end
+    local folder = Workspace:FindFirstChild("Players")
+    if folder then
+        local inFolder = folder:FindFirstChild(name)
+        if inFolder and inFolder:IsA("Model") then
+            return inFolder
+        end
+    end
+    return nil
+end
+
+local function canUseCombat(char)
+    if not char then
+        return false
+    end
+    if char:GetAttribute("Equip") ~= true then
+        return false
+    end
+    if char:GetAttribute("Ragdoll") == true then return false end
+    if char:GetAttribute("Downed") == true then return false end
+    if char:GetAttribute("GuardBroken") == true then return false end
+    return true
+end
+
+-- ========================= BLOCK (PARRY) ===========================
+local function releaseBlock(reason)
+    if not state.heldBlock then
+        return
+    end
+    state.heldBlock = false
+    state.blockReleaseAt = 0
+    if Block then
+        local ok, err = pcall(Block.Unblock)
+        if not ok then
+            log("[Gakuran AC] Block.Unblock erro:", err)
+        elseif reason then
+            log("Unblock (" .. tostring(reason) .. ")")
+        end
+    end
+end
+
+local function pressBlock(kind, releaseAt)
+    if not Block or not CONFIG.AutoParry then
+        return false
+    end
+    local char = getLocalChar()
+    if not char or not canUseCombat(char) then
+        return false
+    end
+    if not state.heldBlock and char:GetAttribute("Blocking") == true then
+        -- Já existe um bloqueio ativo (provavelmente o jogador segurando F).
+        -- Não mexemos nele para não atrapalhar o input manual.
+        return false
+    end
+
+    local ok, err = pcall(Block.Block)
+    if not ok then
+        log("[Gakuran AC] Block.Block erro:", err)
+        return false
+    end
+
+    local now = serverNow()
+    state.heldBlock = true
+    state.blockStartedAt = now
+    state.blockReleaseAt = releaseAt or (now + 0.3)
+    -- Obs.: o próprio Block.lua, depois de min(ping*2+0.2, 0.7)s, limpa o
+    -- atributo "Blocking" sozinho se o servidor não confirmar (BlockAck).
+    -- Não precisamos de verificação extra aqui; apenas seguramos até
+    -- blockReleaseAt e então chamamos Block.Unblock().
+    return true
+end
+
+local function addHit(hitTime, tail, kind, src, fallback, fov)
+    if type(hitTime) ~= "number" or hitTime ~= hitTime then
+        return
+    end
+    local now = serverNow()
+    if hitTime < now - 0.05 then
+        return -- golpe já passou
+    end
+    if hitTime > now + 2.5 then
+        return -- longe demais (lixo/outro contexto)
+    end
+
+    -- Remove hit de fallback do mesmo personagem (o broadcast é mais preciso)
+    if not fallback and src then
+        for i = #state.hits, 1, -1 do
+            local h = state.hits[i]
+            if h.fallback and h.src == src then
+                table.remove(state.hits, i)
+            end
+        end
+    end
+
+    -- Dedupe (mesmo tipo e mesmo instante)
+    for _, h in ipairs(state.hits) do
+        if h.kind == kind and math.abs(h.t - hitTime) < 0.02 then
+            return
+        end
+    end
+
+    state.hits[#state.hits + 1] = {
+        t = hitTime,
+        tail = math.max(0.02, tail or msToSec(CONFIG.BlockHoldAfterHitMs)),
+        kind = kind or "?",
+        src = src,
+        fallback = fallback and true or false,
+        fov = (type(fov) == "number") and fov or CONFIG.ParryFOV,
+    }
+end
+
+-- ========================= AUTO COUNTER ============================
+local function getCounterDelaySeconds()
+    return math.max(0, (tonumber(CONFIG.CounterDelayMs) or 0) / 1000)
+end
+
+local function scheduleCounter(src)
+    if not CONFIG.AutoCounter or not M2 then
+        return
+    end
+    local now = os.clock()
+    if state.pendingCounterAt and state.pendingCounterAt > now then
+        return
+    end
+    if state.counterVerifyAt then
+        return
+    end
+    if (now - state.lastCounterAt) < msToSec(CONFIG.CounterMinIntervalMs) then
+        return
+    end
+    local delay = getCounterDelaySeconds()
+    state.lastCounterAt = now
+    state.counterAttempts = 0
+    state.counterPreferModule = false
+    state.counterSrc = src
+    state.pendingCounterAt = now + delay
+    state.pendingCounterSrc = src
+    state.pendingCounterFOV = CONFIG.CounterFOV
+    log(string.format("Counter agendado em %dms", math.floor(delay * 1000 + 0.5)))
+end
+
+-- Lê o keybind real de "Heavy" (M2) do jogo (padrão = R; respeita rebind do jogador)
+local function resolveCounterKey()
+    local okKb, kbKey = pcall(function()
+        local Keybinds = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Utils"):WaitForChild("Keybinds"))
+        return Keybinds.Key("Heavy", "kb")
+    end)
+    if okKb and typeof(kbKey) == "EnumItem" then
+        return kbKey
+    end
+    local ok, key = pcall(function()
+        return Enum.KeyCode[tostring(CONFIG.CounterKey or "R")]
+    end)
+    if ok and key then
+        return key
+    end
+    return Enum.KeyCode.R
+end
+
+local function sendVimKey(down, key)
+    if not VirtualInputManager then
+        return false
+    end
+    local ok = pcall(function()
+        VirtualInputManager:SendKeyEvent(down, key, false, game)
+    end)
+    return ok
+end
+
+-- Tenta enviar o evento de tecla; se o VIM recusar na identidade padrão do
+-- executor, tenta de novo com identidade elevada (alguns executores exigem).
+local function sendVimKeyAnyIdentity(down, key)
+    if sendVimKey(down, key) then
+        return true
+    end
+    local restore = pushIdentity(8)
+    local ok = sendVimKey(down, key)
+    if restore then
+        restore()
+    end
+    return ok
+end
+
+-- Emula a tecla física (mesmo caminho do R apertado na mão: CAS -> CombatInputReplication)
+local function pressGameKey(key)
+    if typeof(key) ~= "EnumItem" then
+        return false
+    end
+    local hold = 0.07
+    if key.EnumType == Enum.KeyCode and VirtualInputManager then
+        if sendVimKeyAnyIdentity(true, key) then
+            task.delay(hold, function()
+                sendVimKeyAnyIdentity(false, key)
+            end)
+            return true
+        end
+    end
+    -- Fallback: funções keypress/keyrelease de alguns executores
+    if type(keypress) == "function" and type(keyrelease) == "function" then
+        local name = key.Name
+        local ok = pcall(keypress, name)
+        if not ok then
+            ok = pcall(keypress, string.lower(name))
+        end
+        if ok then
+            task.delay(hold, function()
+                if not pcall(keyrelease, name) then
+                    pcall(keyrelease, string.lower(name))
+                end
+            end)
+            return true
+        end
+    end
+    return false
+end
+
+-- Chama a MESMA função que o input do jogo (tecla R / M2) chama.
+-- O módulo M2 faz require() de outros ModuleScripts por dentro; se o thread
+-- do executor tiver identidade alta, o require falha com
+-- "Cannot require a non-RobloxScript module from a RobloxScript".
+-- Por isso baixamos a identidade para 2 (nível de LocalScript do jogo) só
+-- durante a chamada e restauramos em seguida.
+local function callM2Module()
+    if not M2 or type(M2.OnM2Activated) ~= "function" then
+        return false
+    end
+    local restore = pushIdentity(2)
+    local ok, err = pcall(M2.OnM2Activated)
+    if restore then
+        restore()
+    end
+    if not ok then
+        log("[Gakuran AC] M2.OnM2Activated erro:", err)
+        return false
+    end
+    return true
+end
+
+local fakeAnimTracks = setmetatable({}, { __mode = "k" })
+
+local function stopAPBreaker()
+    if state.apBreakerCurrentTrack then
+        local track = state.apBreakerCurrentTrack
+        state.apBreakerCurrentTrack = nil
+        pcall(function()
+            track:Stop(0.05)
+        end)
+    end
+    state.apBreakerHolding = false
+end
+
+-- Toca uma das animações M1 do jogo no nosso Animator (1stM1..4thM1).
+-- Não é M1 real: não mexe em atributos de combate, não chama módulos de M1
+-- e não dispara nenhum remote — é só a animação do personagem.
+local function playFakeM1Animation(char, combo)
+    local CAU = getCombatAnimationUtils()
+    if not CAU then
+        return false
+    end
+    local okFolder, folder = pcall(CAU.GetCombatAnimsFolderForCharacter, char)
+    if not okFolder or not folder then
+        return false
+    end
+    local anim = folder:FindFirstChild(APB_ANIM_NAMES[combo])
+    if not anim or not anim:IsA("Animation") then
+        return false
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then
+        return false
+    end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then
+        return false
+    end
+
+    local perChar = fakeAnimTracks[char]
+    if not perChar then
+        perChar = {}
+        fakeAnimTracks[char] = perChar
+    end
+    local track = perChar[anim]
+    if not track then
+        local okLoad, loaded = pcall(function()
+            return animator:LoadAnimation(anim)
+        end)
+        if not okLoad or not loaded then
+            return false
+        end
+        track = loaded
+        pcall(function()
+            track.Looped = false
+            track.Priority = Enum.AnimationPriority.Action
+        end)
+        perChar[anim] = track
+    end
+
+    -- Para a animação anterior (mesmo que seja a mesma) antes de tocar de novo,
+    -- garantindo que um novo AnimationPlayed seja disparado nos outros clientes.
+    if state.apBreakerCurrentTrack then
+        local prev = state.apBreakerCurrentTrack
+        pcall(function()
+            prev:Stop(0.03)
+        end)
+    end
+
+    local attackSpeed = getAttackSpeed(char)
+    local speed = math.max(0.5, attackSpeed * getStyleAnimSpeed(char, combo, attackSpeed))
+    local okPlay = pcall(function()
+        track:Play(0.04, 1, speed)
+    end)
+    if not okPlay then
+        return false
+    end
+    state.apBreakerCurrentTrack = track
+    return true
+end
+
+-- AP BREAKER: SOMENTE animações falsas — nenhum M1 real.
+-- Não chama M1.Hold/OnM1Activated e não envia ServerCheck/HoldActivated.
+-- Apenas toca as animações M1 do jogo no nosso Animator; como acontece no
+-- M1 normal, as animações do personagem local replicam para os outros
+-- clientes, e os scripts de Auto Parry inimigos que escutam as animações
+-- (Animator.AnimationPlayed) reagem — sem hitbox, dano, passos ou remotes.
+local function updateAPBreaker()
+    if not CONFIG.APBreaker then
+        if state.apBreakerHolding then
+            stopAPBreaker()
+        end
+        return
+    end
+    local char = getLocalChar()
+    if not char then
+        if state.apBreakerHolding then
+            stopAPBreaker()
+        end
+        return
+    end
+    local now = os.clock()
+    if now < (state.apBreakerNextAt or 0) then
+        return
+    end
+    local delayMs = math.max(30, tonumber(CONFIG.APBreakerDelayMs) or 150)
+    state.apBreakerNextAt = now + delayMs / 1000
+    state.apBreakerHolding = true
+    state.apBreakerAnimIndex = ((state.apBreakerAnimIndex or 0) % #APB_ANIM_NAMES) + 1
+    if playFakeM1Animation(char, state.apBreakerAnimIndex) then
+        state.apBreakerCount = (state.apBreakerCount or 0) + 1
+        if CONFIG.Debug and (state.apBreakerCount == 1 or state.apBreakerCount % 20 == 0) then
+            log(string.format(
+                "AP Breaker: animação M1 falsa #%d (combo %d)",
+                state.apBreakerCount, state.apBreakerAnimIndex
+            ))
+        end
+    end
+end
+
+-- ========================= DSYNC (DESSINCRONIZAÇÃO) ================
+-- Os oponentes veem você parado/lagado na posição antiga enquanto no seu
+-- cliente você continua andando/batendo. Usa hook no __index de CFrame do
+-- HumanoidRootPart: para scripts do jogo (checkcaller == false), a leitura de
+-- root.CFrame retorna a posição "antiga" (dsyncLoc), enquanto o seu cliente
+-- lê o CFrame real. O loop a cada Heartbeat troca o CFrame por um instante
+-- (offset) e restaura, mantendo o servidor/outros clientes dessincronizados.
+local dsyncHookMetamethod, dsyncNewCClosure, dsyncCheckCaller
+do
+    local env = (getgenv and getgenv()) or _G
+    local function findExecFn(name)
+        local f = rawget(_G, name)
+        if type(f) == "function" then
+            return f
+        end
+        if type(env) == "table" and type(env[name]) == "function" then
+            return env[name]
+        end
+        local synEnv = rawget(_G, "syn")
+        if type(synEnv) == "table" and type(synEnv[name]) == "function" then
+            return synEnv[name]
+        end
+        return nil
+    end
+    dsyncHookMetamethod = findExecFn("hookmetamethod")
+    dsyncNewCClosure = findExecFn("newcclosure")
+    dsyncCheckCaller = findExecFn("checkcaller")
+end
+
+local function installDsyncHook()
+    if state.dsyncHooked then
+        return true
+    end
+    if type(dsyncHookMetamethod) ~= "function" or type(dsyncCheckCaller) ~= "function" then
+        return false
+    end
+    local ok, original = pcall(function()
+        local orig
+        local callback = function(self, key)
+            if state.dsyncActive and key == "CFrame" and state.dsyncLoc then
+                local okc, isCaller = pcall(dsyncCheckCaller)
+                if not (okc and isCaller) then
+                    local lp = LocalPlayer
+                    local char = lp and lp.Character
+                    if char then
+                        local root = char:FindFirstChild("HumanoidRootPart")
+                        if root and self == root then
+                            return state.dsyncLoc
+                        end
+                    end
+                end
+            end
+            if orig then
+                return orig(self, key)
+            end
+            return nil
+        end
+        if type(dsyncNewCClosure) == "function" then
+            local okWrap, wrapped = pcall(dsyncNewCClosure, callback)
+            if okWrap and type(wrapped) == "function" then
+                callback = wrapped
+            end
+        end
+        orig = dsyncHookMetamethod(game, "__index", callback)
+        return orig
+    end)
+    if ok and type(original) == "function" then
+        state.dsyncOriginalIndex = original
+        state.dsyncHooked = true
+        return true
+    end
+    return false
+end
+
+local dsyncLoopAlive = true
+if CONFIG.DSync then
+    if installDsyncHook() then
+        state.dsyncActive = true
+    else
+        CONFIG.DSync = false
+    end
+end
+
+task.spawn(function()
+    while dsyncLoopAlive do
+        RunService.Heartbeat:Wait()
+        if state.dsyncActive then
+            local char = getLocalChar()
+            if char then
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if root and root:IsA("BasePart") then
+                    local realCF = root.CFrame
+                    if state.dsyncOriginalIndex then
+                        local okOrig, cf = pcall(state.dsyncOriginalIndex, root, "CFrame")
+                        if okOrig and typeof(cf) == "CFrame" then
+                            realCF = cf
+                        end
+                    end
+                    local look = realCF.LookVector
+                    local skip = false
+                    if state.dsyncPrevLook then
+                        local dot = math.clamp(state.dsyncPrevLook:Dot(look), -1, 1)
+                        if math.deg(math.acos(dot)) > 15 then
+                            skip = true
+                        end
+                    end
+                    state.dsyncPrevLook = look
+                    state.dsyncLoc = realCF
+                    if not skip then
+                        local off = tonumber(CONFIG.DSyncOffsetStuds) or 2
+                        if off < 0 then
+                            off = 0
+                        end
+                        root.CFrame = realCF * CFrame.new(0, 0, -off)
+                        RunService.RenderStepped:Wait()
+                        if root.Parent then
+                            root.CFrame = realCF
+                        end
+                    end
+                end
+            end
+        else
+            state.dsyncPrevLook = nil
+            state.dsyncLoc = nil
+        end
+    end
+end)
+
+local function fireCounterInput()
+    local keyFn = function()
+        if not CONFIG.CounterUseKeyPress then
+            return nil
+        end
+        local key = resolveCounterKey()
+        if pressGameKey(key) then
+            return "tecla " .. tostring(key)
+        end
+        return nil
+    end
+    local moduleFn = function()
+        if callM2Module() then
+            return "modulo M2.OnM2Activated"
+        end
+        return nil
+    end
+    -- 1) Caminho real do jogo: simula a tecla R (M2/Heavy)
+    -- 2) Fallback: chama a função que o input do jogo chama
+    -- Depois que uma tecla R não confirma, a próxima tentativa vai direto no módulo.
+    if state.counterPreferModule then
+        return moduleFn() or keyFn()
+    end
+    return keyFn() or moduleFn()
+end
+
+local function verifyCounterAttempt()
+    state.counterVerifyAt = nil
+    local char = getLocalChar()
+    local busy = char and char:GetAttribute("CritBusyUntil")
+    local ok = false
+    if char then
+        if typeof(busy) == "number" and busy ~= state.counterBaseBusy then
+            ok = true
+        elseif char:GetAttribute("M2Cooldown") == true and state.counterBaseBusy == nil then
+            ok = true
+        end
+    end
+    if ok then
+        state.counters = state.counters + 1
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        state.counterPreferModule = false
+        log("AUTO COUNTER confirmado (M2 iniciou)")
+        return
+    end
+    if state.counterAttempts < (CONFIG.CounterMaxAttempts or 3) then
+        -- tenta de novo (ex.: lockout curto de 0.15s depois de soltar o block)
+        state.counterPreferModule = true
+        local delayMs = math.max(0, tonumber(CONFIG.CounterRetryDelayMs) or 50)
+        state.pendingCounterAt = os.clock() + delayMs / 1000
+        state.pendingCounterSrc = state.counterSrc
+        state.pendingCounterFOV = CONFIG.CounterFOV
+        log(string.format("Counter não confirmou; nova tentativa em %dms", math.floor(delayMs + 0.5)))
+    else
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        log("Counter não confirmou após as tentativas (cooldown/stun/bloqueio?)")
+    end
+end
+
+local function tryFireCounter()
+    state.pendingCounterAt = nil
+    local src = state.pendingCounterSrc
+    local pendingFOV = state.pendingCounterFOV or CONFIG.CounterFOV
+    if not CONFIG.AutoCounter or not M2 then
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+    local char = getLocalChar()
+    if not char then
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+    if char:GetAttribute("Equip") ~= true then
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+    if char:GetAttribute("M2Cooldown") == true then
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        log("Counter cancelado: M2 em cooldown")
+        return
+    end
+
+    -- SISTEMA DE RANGE + FOV: revalida o alvo na hora de disparar o M2
+    if CONFIG.RangeCheckAtPress and src then
+        local okSrc, dist = pcall(getDistance, src, char)
+        local aliveOk, alive = pcall(isAlive, src)
+        if not okSrc or not dist or not aliveOk or not alive or src.Parent == nil then
+            log("Counter cancelado: alvo não está mais válido")
+            state.pendingCounterSrc = nil
+            state.pendingCounterFOV = nil
+            state.counterAttempts = 0
+            return
+        end
+        if dist > CONFIG.CounterRange then
+            log(string.format("Counter cancelado: alvo fora do alcance (%.1f > %.1f)", dist, CONFIG.CounterRange))
+            state.pendingCounterSrc = nil
+            state.pendingCounterFOV = nil
+            state.counterAttempts = 0
+            return
+        end
+        if pendingFOV and pendingFOV < 359.5 and not isInFOV(src, pendingFOV) then
+            log(string.format("Counter cancelado: alvo fora do FOV (%d graus)", math.floor(pendingFOV + 0.5)))
+            state.pendingCounterSrc = nil
+            state.pendingCounterFOV = nil
+            state.counterAttempts = 0
+            return
+        end
+    end
+
+    -- Não soltar o block se um parry está prestes a acontecer / acontecendo agora
+    local nowS = serverNow()
+    local leadS = msToSec(CONFIG.ParryLeadMs)
+    for _, h in ipairs(state.hits) do
+        if nowS >= h.t - leadS - 0.02 and nowS <= h.t + 0.05 then
+            state.pendingCounterAt = os.clock() + 0.03
+            state.pendingCounterSrc = src
+            state.pendingCounterFOV = pendingFOV
+            return
+        end
+    end
+
+    -- O M2 do jogo recusa se Blocking == true: se fomos nós que seguramos, solta
+    if state.heldBlock then
+        releaseBlock("counter")
+    end
+    if char:GetAttribute("Blocking") == true then
+        -- Bloqueio manual do jogador: não dá para apertar R (M2) sem soltar o F dele.
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+
+    state.counterAttempts = state.counterAttempts + 1
+    state.counterSrc = src
+    state.counterBaseBusy = char:GetAttribute("CritBusyUntil")
+    local how = fireCounterInput()
+    if not how then
+        log("Counter falhou: não conseguiu enviar a tecla nem chamar o módulo M2")
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+    state.counterVerifyAt = os.clock() + 0.07
+    log(string.format("AUTO COUNTER tentativa %d via %s", state.counterAttempts, how))
+end
+
+-- ===================== DETECÇÃO DE GOLPES ==========================
+local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
+    if not CONFIG.AutoParry or not CONFIG.ParryM1 then
+        return
+    end
+    if typeof(charModel) ~= "Instance" or not charModel:IsA("Model") then
+        return
+    end
+    if type(hitTime) ~= "number" then
+        return
+    end
+    local lc = getLocalChar()
+    if not lc or charModel == lc then
+        return
+    end
+    if not isAlive(charModel) then
+        return
+    end
+    state.lastM1Broadcast[charModel] = os.clock()
+    local dist = getDistance(charModel, lc)
+    if not dist or dist > CONFIG.ParryRange then
+        return
+    end
+    -- FOV do Auto Parry: M1 fora do campo de visão não ativa o parry
+    if not isInFOV(charModel, CONFIG.ParryFOV) then
+        if CONFIG.Debug then
+            log(string.format("M1 de %s ignorado: fora do FOV (%d graus)", charModel.Name, math.floor(CONFIG.ParryFOV + 0.5)))
+        end
+        return
+    end
+
+    local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
+    addHit(hitTime, hold, "M1", charModel, false, CONFIG.ParryFOV)
+
+    if CONFIG.Debug then
+        log(string.format(
+            "M1Windup de %s | dist=%.1f | acerta em %.3fs",
+            charModel.Name, dist, hitTime - serverNow()
+        ))
+    end
+end
+
+local function handleCritWindup(name, speed, windup, floor)
+    if type(name) ~= "string" then
+        return
+    end
+    local model = resolveCharacter(name)
+    local lc = getLocalChar()
+    if not model or not lc or model == lc or not isAlive(model) then
+        return
+    end
+    local dist = getDistance(model, lc)
+    if not dist then
+        return
+    end
+
+    state.lastCritBroadcast[model] = os.clock()
+
+    -- AUTO COUNTER (crit inimigo dentro do alcance e do FOV do counter)
+    if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
+        if isInFOV(model, CONFIG.CounterFOV) then
+            scheduleCounter(model)
+        elseif CONFIG.Debug then
+            log(string.format("Counter ignorado: crit de %s fora do FOV (%d graus)",
+                model.Name, math.floor(CONFIG.CounterFOV + 0.5)))
+        end
+    end
+
+    -- AUTO PARRY do crit (perfect block na hitbox do crit)
+    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= CONFIG.ParryRange then
+        if not isInFOV(model, CONFIG.ParryFOV) then
+            if CONFIG.Debug then
+                log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
+                    model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
+            end
+            return
+        end
+        local spd = (type(speed) == "number" and speed > 0) and speed or 1
+        local w = (type(windup) == "number" and windup > 0) and windup or 0
+        local f = (type(floor) == "number" and floor > 0) and floor or 0
+        local wind = w > f and w or f
+        if wind <= 0 then
+            wind = msToSec(CONFIG.CritFallbackWindupMs)
+        end
+
+        local ping = getPing() * CONFIG.PingCompensation
+        local hitStart = serverNow() - ping + wind
+        local dur = math.clamp(msToSec(CONFIG.CritDefaultHitboxDurationMs) / spd, 0.05, 0.4)
+
+        addHit(hitStart, dur + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, false, CONFIG.ParryFOV)
+
+        if CONFIG.Debug then
+            log(string.format(
+                "StyleCritWindup de %s | dist=%.1f | speed=%.2f windup=%.2f floor=%.2f | hitbox em %.3fs",
+                model.Name, dist, spd, w, f, hitStart - serverNow()
+            ))
+        end
+    end
+end
+
+-- Fallback: quando o inimigo usa o crit, o servidor marca M2Cooldown = true nele.
+local watched = setmetatable({}, { __mode = "k" })
+
+local function onCritAttribute(model)
+    if not model or model == getLocalChar() then
+        return
+    end
+    local lc = getLocalChar()
+    if not lc or not isAlive(model) then
+        return
+    end
+    local dist = getDistance(model, lc)
+    if not dist then
+        return
+    end
+
+    local lastB = state.lastCritBroadcast[model]
+    if lastB and (os.clock() - lastB) < 0.35 then
+        return -- o StyleCritWindup já tratou esse crit
+    end
+
+    if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
+        if isInFOV(model, CONFIG.CounterFOV) then
+            scheduleCounter(model)
+        elseif CONFIG.Debug then
+            log(string.format("Counter ignorado: crit de %s fora do FOV (%d graus)",
+                model.Name, math.floor(CONFIG.CounterFOV + 0.5)))
+        end
+    end
+
+    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= CONFIG.ParryRange then
+        if not isInFOV(model, CONFIG.ParryFOV) then
+            if CONFIG.Debug then
+                log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
+                    model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
+            end
+            return
+        end
+        local hitStart = serverNow() + msToSec(CONFIG.CritFallbackWindupMs)
+        addHit(hitStart, msToSec(CONFIG.CritDefaultHitboxDurationMs) + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, true, CONFIG.ParryFOV)
+        log(string.format("Crit (fallback atributo) de %s | dist=%.1f", model.Name, dist))
+    end
+end
+
+-- Fallback por ANIMAÇÃO: detecta quando um inimigo começa uma animação de M1
+-- (mesmo sem broadcast M1Windup, ex.: AP Breaker com animações falsas). O
+-- timing do golpe é calculado com as mesmas funções de config do jogo.
+local function onCharacterAnimation(model, trackObj)
+    if not CONFIG.AutoParry or not CONFIG.ParryM1 then
+        return
+    end
+    if not model or not model:IsA("Model") or model == LocalPlayer.Character then
+        return
+    end
+    local anim = trackObj and trackObj.Animation
+    local animId = anim and anim.AnimationId
+    if type(animId) ~= "string" or animId == "" then
+        return
+    end
+    local lc = getLocalChar()
+    if not lc or not isAlive(model) then
+        return
+    end
+
+    local combo = getM1ComboFromAnimation(model, animId)
+    if not combo then
+        return
+    end
+
+    -- Se o broadcast M1Windup desse personagem chegou agora, ele é mais preciso.
+    local lastB = state.lastM1Broadcast[model]
+    if lastB and (os.clock() - lastB) < 0.25 then
+        return
+    end
+
+    local dist = getDistance(model, lc)
+    if not dist or dist > CONFIG.ParryRange then
+        return
+    end
+    if not isInFOV(model, CONFIG.ParryFOV) then
+        if CONFIG.Debug then
+            log(string.format(
+                "Animação M1 de %s ignorada: fora do FOV (%d graus)",
+                model.Name, math.floor(CONFIG.ParryFOV + 0.5)
+            ))
+        end
+        return
+    end
+
+    local wind = getM1HitWindup(model, combo)
+    local hitTime = serverNow() + wind
+    local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
+    -- fallback = true: se chegar o broadcast M1Windup real, ele substitui este hit
+    addHit(hitTime, hold, "M1", model, true, CONFIG.ParryFOV)
+
+    if CONFIG.Debug then
+        log(string.format(
+            "Animação M1 de %s (combo %d) | dist=%.1f | acerta em %.3fs",
+            model.Name, combo, dist, wind
+        ))
+    end
+end
+
+local watchedAnimators = setmetatable({}, { __mode = "k" })
+
+local function attachCharacterAnimator(model, animator)
+    if not animator or watchedAnimators[animator] then
+        return
+    end
+    watchedAnimators[animator] = true
+    track(animator.AnimationPlayed:Connect(function(trackObj)
+        pcall(onCharacterAnimation, model, trackObj)
+    end))
+end
+
+local function hookCharacterAnimations(model)
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum then
+        task.delay(0.25, function()
+            if model.Parent then
+                hookCharacterAnimations(model)
+            end
+        end)
+        return
+    end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if animator then
+        attachCharacterAnimator(model, animator)
+    else
+        track(hum.ChildAdded:Connect(function(child)
+            if child:IsA("Animator") then
+                attachCharacterAnimator(model, child)
+            end
+        end))
+        task.delay(0.25, function()
+            if model.Parent then
+                local a = hum:FindFirstChildOfClass("Animator")
+                if a then
+                    attachCharacterAnimator(model, a)
+                end
+            end
+        end)
+    end
+end
+
+local function watchCharacter(model)
+    if not model or not model:IsA("Model") or watched[model] then
+        return
+    end
+    if model == LocalPlayer.Character then
+        return
+    end
+    watched[model] = true
+    -- Conexão guardada em `conns` via `track` (definido acima)
+    track(model:GetAttributeChangedSignal("M2Cooldown"):Connect(function()
+        if model:GetAttribute("M2Cooldown") == true then
+            onCritAttribute(model)
+        end
+    end))
+    pcall(hookCharacterAnimations, model)
+end
+
+-- ====================== EVENTOS DE REDE ============================
+local function onPerfectBlocked(attackerName, victimName)
+    local lc = getLocalChar()
+    local myName = LocalPlayer.Name
+    if victimName == myName or (lc and victimName == lc.Name) then
+        state.parries = state.parries + 1
+        log(string.format("PERFECT BLOCK / PARRY! (atacante: %s)", tostring(attackerName)))
+    end
+end
+
+local function onNetEvent(eventName, ...)
+    if eventName == "M1Windup" then
+        local charModel, animId, serverStart, hitTime, windup, speed = ...
+        local lcNow = getLocalChar()
+        if lcNow and charModel == lcNow then
+            -- M1Windup do nosso próprio personagem: serve para confirmar que o
+            -- servidor aceitou o swing e anunciou para todos (AP Breaker).
+            state.selfM1Windups = (state.selfM1Windups or 0) + 1
+            state.lastSelfWindupAt = os.clock()
+        else
+            handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
+        end
+
+    elseif eventName == "StyleCritWindup" then
+        local name, speed, windup, floor = ...
+        handleCritWindup(name, speed, windup, floor)
+
+    elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
+        local attackerName, victimName = ...
+        onPerfectBlocked(attackerName, victimName)
+
+    elseif eventName == "CombatPairCosmetic" then
+        local cosmeticName, attackerName, defenderName = ...
+        if cosmeticName == "M1PerfectBlocked" or cosmeticName == "M2PerfectBlocked" then
+            onPerfectBlocked(attackerName, defenderName)
+        end
+
+    end
+end
+
+track(BroadcastURE.OnClientEvent:Connect(onNetEvent))
+track(ClientRemote.OnClientEvent:Connect(onNetEvent))
+
+-- ====================== LOOP PRINCIPAL =============================
+local function onHeartbeat()
+    local now = serverNow()
+
+    -- Verifica se a última tentativa de counter realmente iniciou o M2
+    if state.counterVerifyAt and os.clock() >= state.counterVerifyAt then
+        verifyCounterAttempt()
+    end
+
+    -- Counter pendente
+    if state.pendingCounterAt and os.clock() >= state.pendingCounterAt then
+        tryFireCounter()
+    end
+
+    -- AP BREAKER roda independente do Auto Parry/Auto Counter
+    pcall(updateAPBreaker)
+
+    if not CONFIG.AutoParry or not Block then
+        if state.heldBlock then
+            releaseBlock("parry-off")
+        end
+        return
+    end
+
+    local char = getLocalChar()
+    if not char then
+        state.hits = {}
+        state.heldBlock = false
+        state.blockReleaseAt = 0
+        return
+    end
+
+    -- Limpa hits cujo tempo de bloqueio já venceu
+    for i = #state.hits, 1, -1 do
+        local h = state.hits[i]
+        if h.t + h.tail < now then
+            table.remove(state.hits, i)
+        end
+    end
+    if #state.hits > 1 then
+        table.sort(state.hits, function(a, b)
+            return a.t < b.t
+        end)
+    end
+
+    if #state.hits == 0 then
+        if state.heldBlock and now >= state.blockReleaseAt then
+            releaseBlock("done")
+        end
+        return
+    end
+
+    local cur = state.hits[1]
+    -- GetNetworkPing() é ida (cliente->servidor); GetServerTimeNow() é o
+    -- relógio do servidor. Então um Block() chamado quando serverNow()==S
+    -- chega ao servidor por volta de S + ping. Para o Activated chegar a
+    -- ~ParryLeadMs antes do golpe, disparamos em t - (ParryLeadMs/1000) - ping.
+    local ping = math.max(0, getPing() * CONFIG.PingCompensation)
+    local leadS = msToSec(CONFIG.ParryLeadMs)
+    local pressAt = cur.t - leadS - ping
+
+    if state.heldBlock then
+        -- "Idade" do bloqueio no momento em que o golpe chega no servidor:
+        local age = cur.t - (state.blockStartedAt + ping)
+        if age >= -0.03 and age <= 0.118 then
+            -- Coberto pela janela de perfect block aberta pelo nosso Block()?
+            -- Só estende o tempo de segurar o block.
+            if cur.t + cur.tail > state.blockReleaseAt then
+                state.blockReleaseAt = cur.t + cur.tail
+            end
+            table.remove(state.hits, 1)
+        elseif (cur.t - now) > (leadS + ping + 0.05) then
+            -- Dá tempo de soltar e apertar de novo na hora certa
+            releaseBlock("re-press")
+        else
+            -- Muito em cima da hora: mantém o block (bloqueio normal) e marca como tratado
+            if cur.t + cur.tail > state.blockReleaseAt then
+                state.blockReleaseAt = cur.t + cur.tail
+            end
+            table.remove(state.hits, 1)
+        end
+
+        if state.heldBlock and now >= state.blockReleaseAt then
+            releaseBlock("done")
+        end
+    else
+        if now >= pressAt then
+            -- SISTEMA DE RANGE/FOV: para M1 revalida distância e FOV antes do Block().
+            -- Para Crit (M2) só confirma que o agressor ainda existe/está vivo:
+            -- o crit tem dash/lunge e um windup longo, então o inimigo pode
+            -- terminar longe/atrás de você na hora do block e ainda assim o
+            -- golpe acertar. Range e FOV do crit já foram checados no início dele.
+            local inRange = true
+            local cancelReason = nil
+            if CONFIG.RangeCheckAtPress and cur.src then
+                local okSrc, dist = pcall(getDistance, cur.src, char)
+                local aliveOk, alive = pcall(isAlive, cur.src)
+                local valid = okSrc and dist ~= nil and aliveOk and alive and cur.src.Parent ~= nil
+                if not valid then
+                    inRange = false
+                    cancelReason = "não está mais válido"
+                elseif cur.kind ~= "Crit" then
+                    if dist > CONFIG.ParryRange then
+                        inRange = false
+                        cancelReason = string.format("fora do alcance (%.1f > %.1f)", dist, CONFIG.ParryRange)
+                    else
+                        -- FOV do Auto Parry: se o agressor saiu do campo de visão, não prende o block
+                        local hitFOV = (type(cur.fov) == "number") and cur.fov or CONFIG.ParryFOV
+                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) then
+                            inRange = false
+                            cancelReason = string.format("fora do FOV (%d graus)", math.floor(hitFOV + 0.5))
+                        end
+                    end
+                end
+            end
+            if not inRange then
+                if CONFIG.Debug then
+                    log(string.format("Block cancelado: agressor %s (%s)", tostring(cancelReason or "fora do alcance"), tostring(cur.kind)))
+                end
+                table.remove(state.hits, 1)
+            else
+                local releaseAt = now + 0.05
+                if cur.t + cur.tail > releaseAt then
+                    releaseAt = cur.t + cur.tail
+                end
+                if pressBlock(cur.kind, releaseAt) and state.heldBlock then
+                    if cur.t + cur.tail > state.blockReleaseAt then
+                        state.blockReleaseAt = cur.t + cur.tail
+                    end
+                    if CONFIG.Debug then
+                        log(string.format("Block() para %s | hit em %.3fs", cur.kind, cur.t - now))
+                    end
+                    table.remove(state.hits, 1)
+                elseif now > cur.t + 0.04 then
+                    -- Não deu para prensar (sem Equip, cooldown, etc.)
+                    table.remove(state.hits, 1)
+                end
+            end
+        end
+    end
+end
+
+track(RunService.Heartbeat:Connect(onHeartbeat))
+
+-- ================== SISTEMA DE RANGE / FOV (VISUAL) =================
+-- Criados só no cliente (não replicam pro servidor/outros jogadores):
+--   disco/anel vermelho = alcance do Auto Parry
+--   disco/anel azul     = alcance do Auto Counter
+--   cone vermelho/azul  = FOV do Auto Parry / Auto Counter (ângulo na horizontal,
+--                         alinhado com a direção da câmera)
+local rangeFolder = nil
+local parryDisc = nil
+local counterDisc = nil
+local parryCone = {}
+local counterCone = {}
+local CONE_SEGMENTS = 20
+local lastParryD = 0
+local lastCounterD = 0
+local rangeRayParams = nil
+
+local function ensureRangeParts()
+    if rangeFolder then
+        return
+    end
+    local folder = Instance.new("Folder")
+    folder.Name = "GakuranAutoCombat_Range"
+    folder.Parent = Workspace
+    rangeFolder = folder
+
+    local function makeDisc(name, color)
+        local part = Instance.new("Part")
+        part.Name = name
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        part.CastShadow = false
+        part.Massless = true
+        part.Locked = true
+        part.Material = Enum.Material.SmoothPlastic
+        part.Color = color
+        part.Transparency = 0.88
+        part.Shape = Enum.PartType.Cylinder
+        part.TopSurface = Enum.SurfaceType.Smooth
+        part.BottomSurface = Enum.SurfaceType.Smooth
+        part.Size = Vector3.new(0.06, 2, 2)
+        part.Parent = folder
+        return part
+    end
+
+    local function makeCone(name, color)
+        local parts = {}
+        for i = 1, CONE_SEGMENTS do
+            local part = Instance.new("Part")
+            part.Name = string.format("%s_%02d", name, i)
+            part.Anchored = true
+            part.CanCollide = false
+            part.CanQuery = false
+            part.CanTouch = false
+            part.CastShadow = false
+            part.Massless = true
+            part.Locked = true
+            part.Material = Enum.Material.SmoothPlastic
+            part.Color = color
+            part.Transparency = 1
+            part.TopSurface = Enum.SurfaceType.Smooth
+            part.BottomSurface = Enum.SurfaceType.Smooth
+            part.Size = Vector3.new(1, 0.06, 1)
+            part.Parent = folder
+            parts[i] = part
+        end
+        return parts
+    end
+
+    parryDisc = makeDisc("ParryRange", Color3.fromRGB(255, 86, 86))
+    counterDisc = makeDisc("CounterRange", Color3.fromRGB(86, 160, 255))
+    parryCone = makeCone("ParryFOV", Color3.fromRGB(255, 86, 86))
+    counterCone = makeCone("CounterFOV", Color3.fromRGB(86, 160, 255))
+end
+
+local function hideDisc(part)
+    if part then
+        part.Transparency = 1
+    end
+end
+
+local function hideCone(parts)
+    if not parts then
+        return
+    end
+    for i = 1, #parts do
+        parts[i].Transparency = 1
+    end
+end
+
+-- Desenha o FOV como um leque/cone de segmentos no chão, apontando na direção
+-- "fwd". FOV 360 não desenha cone (o disco cheio representa o círculo todo).
+local function updateCone(parts, visible, fovDeg, radius, originPos, fwd, right, yOffset)
+    if not visible or not parts or #parts == 0 or radius <= 0 then
+        hideCone(parts)
+        return
+    end
+    local fov = math.clamp(tonumber(fovDeg) or 360, 1, 360)
+    if fov >= 359.5 then
+        hideCone(parts)
+        return
+    end
+    local n = #parts
+    local slice = math.rad(fov) / n
+    local half = math.rad(fov) * 0.5
+    local length = math.max(1, radius)
+    local width = 2 * length * math.sin(slice * 0.5) + 0.18
+    for i = 1, n do
+        local ang = -half + (i - 0.5) * slice
+        local dir = fwd * math.cos(ang) + right * math.sin(ang)
+        local mx = originPos.X + dir.X * length * 0.5
+        local mz = originPos.Z + dir.Z * length * 0.5
+        -- micro-deslocamento no Y por segmento evita z-fighting entre os feixes
+        local y = originPos.Y + yOffset + (i - 1) * 0.002
+        local part = parts[i]
+        part.Size = Vector3.new(width, 0.06, length)
+        part.CFrame = CFrame.lookAt(
+            Vector3.new(mx, y, mz),
+            Vector3.new(mx + dir.X, y, mz + dir.Z)
+        )
+        part.Transparency = 0.84
+    end
+end
+
+local function updateRangeIndicator()
+    local showRings = CONFIG.ShowRangeIndicator
+    local showFOV = CONFIG.ShowFOVIndicator
+    if not showRings and not showFOV then
+        hideDisc(parryDisc)
+        hideDisc(counterDisc)
+        hideCone(parryCone)
+        hideCone(counterCone)
+        return
+    end
+
+    local char = getLocalChar()
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not char or not root or not root:IsA("BasePart") then
+        hideDisc(parryDisc)
+        hideDisc(counterDisc)
+        hideCone(parryCone)
+        hideCone(counterCone)
+        return
+    end
+
+    ensureRangeParts()
+
+    -- Acha o chão abaixo do jogador; fallback = 2.6 studs abaixo do HRP
+    local floorY = root.Position.Y - 2.6
+    if not rangeRayParams then
+        rangeRayParams = RaycastParams.new()
+        rangeRayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rangeRayParams.IgnoreWater = true
+    end
+    rangeRayParams.FilterDescendantsInstances = { char, rangeFolder }
+    local hit = Workspace:Raycast(root.Position + Vector3.new(0, 1, 0), Vector3.new(0, -14, 0), rangeRayParams)
+    if hit then
+        floorY = hit.Position.Y
+    end
+
+    local parryOn = CONFIG.AutoParry and (CONFIG.ParryM1 or CONFIG.ParryCrit) and CONFIG.ParryRange > 0
+    local counterOn = CONFIG.AutoCounter and CONFIG.CounterRange > 0
+    local parryFOV = tonumber(CONFIG.ParryFOV) or 360
+    local counterFOV = tonumber(CONFIG.CounterFOV) or 360
+
+    local function applyDisc(part, on, radius, lastD)
+        if not on or radius <= 0 then
+            part.Transparency = 1
+            return lastD
+        end
+        part.Transparency = 0.88
+        local d = math.max(1, radius * 2)
+        if math.abs(d - lastD) > 0.05 then
+            part.Size = Vector3.new(0.06, d, d)
+            return d
+        end
+        return lastD
+    end
+
+    -- Disco aparece quando o "mostrar anéis" está ligado, ou quando "mostrar FOV"
+    -- está ligado e o FOV é 360 (círculo inteiro).
+    local parryDiscOn = parryOn and (showRings or (showFOV and parryFOV >= 359.5))
+    local counterDiscOn = counterOn and (showRings or (showFOV and counterFOV >= 359.5))
+    lastParryD = applyDisc(parryDisc, parryDiscOn, CONFIG.ParryRange, lastParryD)
+    lastCounterD = applyDisc(counterDisc, counterDiscOn, CONFIG.CounterRange, lastCounterD)
+
+    local base = Vector3.new(root.Position.X, floorY + 0.05, root.Position.Z)
+    local rot = CFrame.Angles(0, 0, math.rad(90))
+    parryDisc.CFrame = CFrame.new(base + Vector3.new(0, 0.04, 0)) * rot
+    counterDisc.CFrame = CFrame.new(base + Vector3.new(0, 0.02, 0)) * rot
+
+    -- Direção horizontal do FOV = direção da câmera (fallback: personagem)
+    local fwd = nil
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local lv = cam.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude > 0.05 then
+            fwd = flat.Unit
+        end
+    end
+    if not fwd then
+        local lv = root.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude > 0.05 then
+            fwd = flat.Unit
+        end
+    end
+    if not fwd then
+        fwd = Vector3.new(0, 0, -1)
+    end
+    local right = Vector3.new(-fwd.Z, 0, fwd.X)
+
+    local parryConeOn = showFOV and parryOn and parryFOV < 359.5
+    local counterConeOn = showFOV and counterOn and counterFOV < 359.5
+    updateCone(parryCone, parryConeOn, parryFOV, CONFIG.ParryRange, base, fwd, right, 0.08)
+    updateCone(counterCone, counterConeOn, counterFOV, CONFIG.CounterRange, base, fwd, right, 0.10)
+end
+
+track(RunService.Heartbeat:Connect(updateRangeIndicator))
+
+-- ==================== WATCH DE PERSONAGENS =========================
+local function watchPlayer(plr)
+    if plr == LocalPlayer then
+        return
+    end
+    track(plr.CharacterAdded:Connect(function(char)
+        watchCharacter(char)
+    end))
+    if plr.Character then
+        watchCharacter(plr.Character)
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    watchPlayer(plr)
+end
+track(Players.PlayerAdded:Connect(watchPlayer))
+
+local playersFolder = Workspace:FindFirstChild("Players")
+if playersFolder then
+    for _, child in ipairs(playersFolder:GetChildren()) do
+        if child:IsA("Model") then
+            watchCharacter(child)
+        end
+    end
+    track(playersFolder.ChildAdded:Connect(function(child)
+        if child:IsA("Model") then
+            watchCharacter(child)
+        end
+    end))
+end
+
+track(Workspace.ChildAdded:Connect(function(child)
+    if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then
+        watchCharacter(child)
+    end
+end))
+
+track(LocalPlayer.CharacterAdded:Connect(function()
+    state.hits = {}
+    state.heldBlock = false
+    state.blockReleaseAt = 0
+    state.pendingCounterAt = nil
+    state.pendingCounterSrc = nil
+    state.pendingCounterFOV = nil
+    state.counterPreferModule = false
+    state.counterSrc = nil
+    state.counterAttempts = 0
+    state.counterVerifyAt = nil
+    state.counterBaseBusy = nil
+    state.apBreakerNextAt = 0
+    state.apBreakerHolding = false
+    state.apBreakerCurrentTrack = nil
+    state.dsyncLoc = nil
+    state.dsyncPrevLook = nil
+end))
+
+-- ====================== CONTROLES (estado) =========================
+local refreshUI = nil   -- atribuída pelo menu (UI) mais abaixo
+local toggleMenu = nil  -- atribuída pelo menu (UI) mais abaixo
+local unloadScript = nil -- atribuída no CLEANUP (botão de unload do menu)
+
+local function setAutoParry(v)
+    v = v and true or false
+    CONFIG.AutoParry = v
+    if not v then
+        state.hits = {}
+        releaseBlock("off")
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function setParryActivationMode(mode)
+    mode = (mode == "hold") and "hold" or "toggle"
+    CONFIG.ParryActivationMode = mode
+    if mode == "hold" and CONFIG.AutoParry then
+        setAutoParry(false) -- no modo hold só liga enquanto a tecla está pressionada
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function setAPBreaker(v)
+    v = v and true or false
+    CONFIG.APBreaker = v
+    state.apBreakerNextAt = 0
+    if v then
+        state.apBreakerCount = 0
+        state.apBreakerAnimIndex = 0
+    else
+        stopAPBreaker()
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function setDsync(v)
+    v = v and true or false
+    if v then
+        if not installDsyncHook() then
+            CONFIG.DSync = false
+            state.dsyncActive = false
+            log("[Gakuran AC] Dsync indisponível: executor sem hookmetamethod/checkcaller")
+            if refreshUI then
+                refreshUI()
+            end
+            return
+        end
+    end
+    CONFIG.DSync = v
+    state.dsyncActive = v
+    if not v then
+        state.dsyncLoc = nil
+        state.dsyncPrevLook = nil
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function setAutoCounter(v)
+    v = v and true or false
+    CONFIG.AutoCounter = v
+    if not v then
+        state.pendingCounterAt = nil
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterPreferModule = false
+        state.counterSrc = nil
+        state.counterAttempts = 0
+        state.counterVerifyAt = nil
+        state.counterBaseBusy = nil
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function setAutoAll(v)
+    v = v and true or false
+    CONFIG.AutoParry = v
+    CONFIG.AutoCounter = v
+    if not v then
+        state.hits = {}
+        state.pendingCounterAt = nil
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterPreferModule = false
+        state.counterSrc = nil
+        state.counterAttempts = 0
+        state.counterVerifyAt = nil
+        state.counterBaseBusy = nil
+        state.apBreakerNextAt = 0
+        releaseBlock("off")
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+-- ========================= TECLAS ==================================
+local function resolveKey(v)
+    if typeof(v) == "EnumItem" then
+        return v
+    end
+    if type(v) == "string" then
+        local ok, key = pcall(function()
+            return Enum.KeyCode[v]
+        end)
+        if ok and key then
+            return key
+        end
+    end
+    return nil
+end
+
+local keys = {
+    parry   = resolveKey(CONFIG.ToggleParryKey),
+    counter = resolveKey(CONFIG.ToggleCounterKey),
+    all     = resolveKey(CONFIG.ToggleAllKey),
+    breaker = resolveKey(CONFIG.APBreakerKey),
+    dsync   = resolveKey(CONFIG.DSyncKey),
+    menu    = resolveKey(CONFIG.MenuKey),
+}
+
+-- Captura de tecla no menu (SETTINGS): quando capturingBind ~= nil, a próxima
+-- tecla apertada vira a tecla do Auto Parry ou do Auto Counter.
+local capturingBind = nil -- "parry" | "counter"
+local function startKeyCapture(slot)
+    capturingBind = slot
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function applyCapturedKey(kc)
+    local slot = capturingBind
+    if not slot then
+        return false
+    end
+    capturingBind = nil
+    if kc and kc ~= Enum.KeyCode.Unknown then
+        local name = kc.Name
+        if slot == "parry" then
+            CONFIG.ToggleParryKey = name
+            keys.parry = kc
+        elseif slot == "counter" then
+            CONFIG.ToggleCounterKey = name
+            keys.counter = kc
+        elseif slot == "breaker" then
+            CONFIG.APBreakerKey = name
+            keys.breaker = kc
+        elseif slot == "dsync" then
+            CONFIG.DSyncKey = name
+            keys.dsync = kc
+        end
+        log(string.format(
+            "[Gakuran AC] Tecla do %s definida: %s",
+            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or "Dsync")),
+            tostring(name)
+        ))
+    end
+    if refreshUI then
+        refreshUI()
+    end
+    return true
+end
+
+local lastAllToggleAt = -1e9
+local function triggerToggleAll()
+    local t = os.clock()
+    if (t - lastAllToggleAt) < 0.15 then
+        return
+    end
+    lastAllToggleAt = t
+    local newVal = not (CONFIG.AutoParry and CONFIG.AutoCounter)
+    setAutoAll(newVal)
+    log(("[Gakuran AC] Auto Parry + Counter: %s"):format(newVal and "ON" or "OFF"))
+end
+
+local function handleParryKeyDown()
+    if CONFIG.ParryActivationMode == "hold" then
+        if not CONFIG.AutoParry then
+            setAutoParry(true)
+            log("[Gakuran AC] Auto Parry: ON (hold)")
+        end
+    else
+        setAutoParry(not CONFIG.AutoParry)
+        log(("[Gakuran AC] Auto Parry: %s"):format(CONFIG.AutoParry and "ON" or "OFF"))
+    end
+end
+
+local function handleParryKeyUp()
+    if CONFIG.ParryActivationMode == "hold" and CONFIG.AutoParry then
+        setAutoParry(false)
+        log("[Gakuran AC] Auto Parry: OFF (hold solto)")
+    end
+end
+
+-- F6 = toggle-all do script (ContextActionService com prioridade + fallback)
+if keys.all then
+    pcall(function()
+        ContextActionService:BindActionAtPriority(
+            "GakuranAutoCombat_ToggleAll",
+            function(_, inputState)
+                if inputState == Enum.UserInputState.Begin then
+                    hideDevConsole()
+                    triggerToggleAll()
+                end
+                return Enum.ContextActionResult.Sink
+            end,
+            false,
+            Enum.ContextActionPriority.High.Value + 100,
+            keys.all
+        )
+    end)
+end
+
+track(UserInputService.InputBegan:Connect(function(input, processed)
+    local kc = input.KeyCode
+    -- Captura de keybind vem antes do "processed" e de qualquer atalho.
+    if capturingBind and kc ~= Enum.KeyCode.Unknown then
+        if kc == Enum.KeyCode.Escape then
+            capturingBind = nil
+            if refreshUI then refreshUI() end
+            return
+        end
+        applyCapturedKey(kc)
+        return
+    end
+    if processed then
+        -- Mesmo se o CoreGui "consumir" o F6, ainda executa o toggle-all e
+        -- garante que o console (se o bloqueio estiver ligado) fique escondido.
+        if keys.all and kc == keys.all then
+            hideDevConsole()
+            triggerToggleAll()
+        end
+        return
+    end
+    if keys.menu and kc == keys.menu then
+        if toggleMenu then
+            toggleMenu()
+        end
+    elseif keys.parry and kc == keys.parry then
+        handleParryKeyDown()
+    elseif keys.counter and kc == keys.counter then
+        setAutoCounter(not CONFIG.AutoCounter)
+        log(("[Gakuran AC] Auto Counter: %s"):format(CONFIG.AutoCounter and "ON" or "OFF"))
+    elseif keys.breaker and kc == keys.breaker then
+        setAPBreaker(not CONFIG.APBreaker)
+        log(("[Gakuran AC] AP Breaker: %s"):format(CONFIG.APBreaker and "ON" or "OFF"))
+    elseif keys.dsync and kc == keys.dsync then
+        setDsync(not CONFIG.DSync)
+        log(("[Gakuran AC] Dsync: %s"):format(CONFIG.DSync and "ON" or "OFF"))
+    elseif keys.all and kc == keys.all then
+        -- fallback caso o bind do CAS não esteja ativo; o debounce evita
+        -- toggle duplicado quando o CAS e o InputBegan disparam juntos
+        hideDevConsole()
+        triggerToggleAll()
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    local kc = input.KeyCode
+    if keys.parry and kc == keys.parry then
+        handleParryKeyUp()
+    end
+end))
+
+-- ============================ MENU (UI) ============================
+-- Nome do menu: CV Hub
+local THEME = {
+    bg       = Color3.fromRGB(15, 17, 23),
+    header   = Color3.fromRGB(22, 25, 34),
+    panel    = Color3.fromRGB(26, 30, 41),
+    panel2   = Color3.fromRGB(35, 40, 54),
+    stroke   = Color3.fromRGB(60, 68, 88),
+    text     = Color3.fromRGB(240, 242, 247),
+    subtext  = Color3.fromRGB(150, 158, 175),
+    accent   = Color3.fromRGB(255, 86, 86),
+    off      = Color3.fromRGB(70, 77, 95),
+    track    = Color3.fromRGB(52, 58, 76),
+    onAccent = Color3.fromRGB(255, 255, 255),
+}
+
+local function lerpColor(a, b, t)
+    return Color3.new(
+        a.R + (b.R - a.R) * t,
+        a.G + (b.G - a.G) * t,
+        a.B + (b.B - a.B) * t
+    )
+end
+
+local function luminance(c)
+    return c.R * 0.299 + c.G * 0.587 + c.B * 0.114
+end
+
+-- Recalcula a paleta do menu a partir das cores configuradas em CUSTOM.
+local function computeTheme()
+    local accent = CONFIG.CustomAccent or Color3.fromRGB(255, 86, 86)
+    local bg = CONFIG.CustomBackground or Color3.fromRGB(15, 17, 23)
+    local panel = CONFIG.CustomPanel or Color3.fromRGB(26, 30, 41)
+    local dark = luminance(bg) < 0.55
+    local base = dark and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(0, 0, 0)
+    local textCol = dark and Color3.fromRGB(240, 242, 247) or Color3.fromRGB(22, 24, 30)
+
+    THEME.accent = accent
+    THEME.bg = bg
+    THEME.panel = panel
+    THEME.header = lerpColor(bg, panel, 0.45)
+    THEME.panel2 = lerpColor(panel, accent, 0.10)
+    THEME.stroke = lerpColor(panel, accent, 0.22)
+    THEME.text = textCol
+    THEME.subtext = lerpColor(textCol, bg, 0.38)
+    THEME.off = lerpColor(panel, base, 0.16)
+    THEME.track = lerpColor(panel, base, 0.08)
+    THEME.onAccent = (luminance(accent) > 0.62) and Color3.fromRGB(24, 24, 30) or Color3.fromRGB(255, 255, 255)
+end
+
+local function findThemeRole(color)
+    for role, c in pairs(THEME) do
+        if c == color then
+            return role
+        end
+    end
+    return nil
+end
+
+local themeBindings = {}
+local main = nil
+local bgGradient = nil
+local bgGradientEffect = nil
+local refreshTabStyles = nil
+
+-- Aplica as cores customizadas em todos os elementos registrados e no degradê.
+local function applyTheme()
+    computeTheme()
+    for i = 1, #themeBindings do
+        local b = themeBindings[i]
+        b.obj[b.prop] = THEME[b.role]
+    end
+    local transparency = math.clamp(tonumber(CONFIG.CustomBackgroundTransparency) or 0, 0, 0.8)
+    if main then
+        main.BackgroundColor3 = THEME.bg
+        main.BackgroundTransparency = transparency
+    end
+    if bgGradient then
+        bgGradient.BackgroundColor3 = CONFIG.CustomBackground
+        bgGradient.BackgroundTransparency = transparency
+    end
+    if bgGradientEffect then
+        bgGradientEffect.Enabled = CONFIG.CustomGradient and true or false
+        local c1 = CONFIG.CustomBackground or Color3.fromRGB(15, 17, 23)
+        local c2 = CONFIG.CustomGradientColor or c1
+        bgGradientEffect.Color = ColorSequence.new(c1, c2)
+        bgGradientEffect.Rotation = tonumber(CONFIG.CustomGradientAngle) or 0
+    end
+    if refreshTabStyles then
+        refreshTabStyles()
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
+local function getGuiParent()
+    if typeof(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    local ok, cg = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if ok and cg then
+        return cg
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Cria instância e registra automaticamente cores da paleta para o tema ao vivo.
+local function new(className, props, skipThemeBind)
+    local inst = Instance.new(className)
+    if props then
+        for k, v in pairs(props) do
+            inst[k] = v
+        end
+        if not skipThemeBind then
+            for k, v in pairs(props) do
+                if typeof(v) == "Color3" then
+                    local role = findThemeRole(v)
+                    if role then
+                        themeBindings[#themeBindings + 1] = { obj = inst, prop = k, role = role }
+                    end
+                end
+            end
+        end
+    end
+    return inst
+end
+
+computeTheme()
+
+local menuGui = new("ScreenGui", {
+    Name = "CVHubMenu",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    IgnoreGuiInset = true,
+    DisplayOrder = 999999,
+})
+if syn and type(syn) == "table" and type(syn.protect_gui) == "function" then
+    pcall(syn.protect_gui, menuGui)
+end
+do
+    local parent = getGuiParent()
+    local ok = pcall(function()
+        menuGui.Parent = parent
+    end)
+    if not ok then
+        menuGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+end
+
+main = new("Frame", {
+    Name = "Main",
+    Size = UDim2.new(0, 336, 0, 474),
+    Position = UDim2.new(0.5, -168, 0.5, -237),
+    BackgroundColor3 = THEME.bg,
+    BackgroundTransparency = math.clamp(tonumber(CONFIG.CustomBackgroundTransparency) or 0, 0, 0.8),
+    BorderSizePixel = 0,
+    Parent = menuGui,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = main
+new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.3 }).Parent = main
+
+-- Fundo com degradê (fica atrás dos outros elementos; o UIGradient não tinge os filhos)
+bgGradient = new("Frame", {
+    Name = "BackgroundGradient",
+    Size = UDim2.new(1, 0, 1, 0),
+    BackgroundColor3 = CONFIG.CustomBackground,
+    BackgroundTransparency = math.clamp(tonumber(CONFIG.CustomBackgroundTransparency) or 0, 0, 0.8),
+    BorderSizePixel = 0,
+    ZIndex = 0,
+    Parent = main,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = bgGradient
+new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.3 }).Parent = bgGradient
+bgGradientEffect = new("UIGradient", {
+    Color = ColorSequence.new(CONFIG.CustomBackground, CONFIG.CustomGradientColor),
+    Rotation = tonumber(CONFIG.CustomGradientAngle) or 0,
+    Enabled = CONFIG.CustomGradient and true or false,
+    Parent = bgGradient,
+})
+
+local titleBar = new("Frame", {
+    Name = "TitleBar",
+    Size = UDim2.new(1, 0, 0, 54),
+    BackgroundColor3 = THEME.header,
+    BorderSizePixel = 0,
+    Parent = main,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = titleBar
+
+local titleLbl = new("TextLabel", {
+    Position = UDim2.new(0, 14, 0, 5),
+    Size = UDim2.new(1, -64, 0, 24),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBlack,
+    TextSize = 17,
+    TextColor3 = THEME.accent,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "CV HUB",
+    Parent = titleBar,
+})
+local subtitle = new("TextLabel", {
+    Position = UDim2.new(0, 14, 0, 29),
+    Size = UDim2.new(1, -64, 0, 16),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 10,
+    TextColor3 = THEME.subtext,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "Parry ON  •  Counter ON  •  P:0 C:0",
+    Parent = titleBar,
+})
+
+-- Faixa de destaque na base do cabeçalho (dá um acabamento mais bonito)
+new("Frame", {
+    Name = "AccentStrip",
+    Position = UDim2.new(0, 0, 1, -2),
+    Size = UDim2.new(1, 0, 0, 2),
+    BackgroundColor3 = THEME.accent,
+    BorderSizePixel = 0,
+    Parent = titleBar,
+})
+
+local minBtn = new("TextButton", {
+    Position = UDim2.new(1, -38, 0, 14),
+    Size = UDim2.new(0, 26, 0, 26),
+    BackgroundColor3 = THEME.panel2,
+    AutoButtonColor = true,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 16,
+    TextColor3 = THEME.text,
+    Text = "–",
+    Parent = titleBar,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = minBtn
+new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = minBtn
+
+local tabDefs = {
+    { id = "parry",    label = "PARRY" },
+    { id = "counter",  label = "COUNTER" },
+    { id = "breaker",  label = "AP BREAK" },
+    { id = "custom",   label = "CUSTOM" },
+    { id = "settings", label = "SETTINGS" },
+}
+
+local tabBar = new("Frame", {
+    Name = "TabBar",
+    Position = UDim2.new(0, 0, 0, 54),
+    Size = UDim2.new(1, 0, 0, 36),
+    BackgroundColor3 = THEME.header,
+    BorderSizePixel = 0,
+    Parent = main,
+})
+
+local scroll = new("ScrollingFrame", {
+    Name = "Scroll",
+    Position = UDim2.new(0, 0, 0, 90),
+    Size = UDim2.new(1, 0, 1, -90),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = THEME.track,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    Parent = main,
+})
+
+local pages = {}
+local pageOrder = {}
+local currentPage = nil
+local tabButtons = {}
+local activePageId = "parry"
+local refreshers = {}
+
+local function addRefresh(fn)
+    refreshers[#refreshers + 1] = fn
+end
+
+local function addPage(id, label)
+    local frame = new("Frame", {
+        Name = "Page_" .. id,
+        Size = UDim2.new(1, 0, 0, 0),
+        BackgroundTransparency = 1,
+        Visible = false,
+        Parent = scroll,
+    })
+    local page = { id = id, label = label, frame = frame, cursor = 4 }
+    pages[id] = page
+    pageOrder[#pageOrder + 1] = page
+    return page
+end
+
+refreshTabStyles = function()
+    for tid, btn in pairs(tabButtons) do
+        local active = (tid == activePageId)
+        btn.BackgroundColor3 = active and THEME.accent or THEME.panel
+        btn.TextColor3 = active and THEME.onAccent or THEME.subtext
+    end
+end
+
+local function selectPage(id)
+    local page = pages[id]
+    if not page then
+        return
+    end
+    currentPage = page
+    activePageId = id
+    for _, p in ipairs(pageOrder) do
+        p.frame.Visible = (p.id == id)
+    end
+    local h = page.cursor + 8
+    page.frame.Size = UDim2.new(1, 0, 0, h)
+    scroll.CanvasSize = UDim2.new(0, 0, 0, h)
+    scroll.CanvasPosition = Vector2.new(0, 0)
+    refreshTabStyles()
+end
+
+do
+    local margin = 8
+    local gap = 4
+    local n = #tabDefs
+    local w = (336 - margin * 2 - gap * (n - 1)) / n
+    for i, def in ipairs(tabDefs) do
+        local btn = new("TextButton", {
+            Position = UDim2.new(0, margin + (i - 1) * (w + gap), 0, 5),
+            Size = UDim2.new(0, w, 0, 26),
+            BackgroundColor3 = THEME.panel,
+            AutoButtonColor = true,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextColor3 = THEME.subtext,
+            Text = def.label,
+            Parent = tabBar,
+        })
+        new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
+        btn.MouseButton1Click:Connect(function()
+            selectPage(def.id)
+        end)
+        tabButtons[def.id] = btn
+    end
+    refreshTabStyles()
+end
+
+local function place(row, h)
+    row.Size = UDim2.new(1, -20, 0, h)
+    row.Position = UDim2.new(0, 10, 0, currentPage.cursor)
+    currentPage.cursor = currentPage.cursor + h + 8
+    return row
+end
+
+local function addSection(text)
+    local lbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = THEME.accent,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = currentPage.frame,
+    })
+    place(lbl, 20)
+    currentPage.cursor = currentPage.cursor + 2
+end
+
+local function addInfo(text, h)
+    local lbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextColor3 = THEME.subtext,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = currentPage.frame,
+    })
+    place(lbl, h or 30)
+    return lbl
+end
+
+local function addToggle(text, getter, setter)
+    local row = new("TextButton", {
+        BackgroundColor3 = THEME.panel,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        Text = "",
+        Parent = currentPage.frame,
+    })
+    place(row, 44)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = row
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.45 }).Parent = row
+
+    local lbl = new("TextLabel", {
+        Position = UDim2.new(0, 14, 0, 0),
+        Size = UDim2.new(1, -76, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = row,
+    })
+    local pill = new("Frame", {
+        Position = UDim2.new(1, -56, 0.5, -12),
+        Size = UDim2.new(0, 42, 0, 24),
+        BackgroundColor3 = THEME.off,
+        BorderSizePixel = 0,
+        Parent = row,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = pill
+    local knob = new("Frame", {
+        Position = UDim2.new(0, 3, 0.5, -9),
+        Size = UDim2.new(0, 18, 0, 18),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BorderSizePixel = 0,
+        Parent = pill,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = knob
+
+    local function refresh()
+        local on = getter() and true or false
+        pill.BackgroundColor3 = on and THEME.accent or THEME.off
+        knob.Position = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+        lbl.TextColor3 = on and THEME.text or THEME.subtext
+    end
+
+    row.MouseButton1Click:Connect(function()
+        setter(not getter())
+        refresh()
+    end)
+
+    addRefresh(refresh)
+    refresh()
+    return row
+end
+
+local activeSlider = nil
+
+local function addSlider(text, minV, maxV, stepV, decimals, suffix, getter, setter)
+    local row = new("Frame", {
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = currentPage.frame,
+    })
+    place(row, 48)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = row
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.45 }).Parent = row
+
+    new("TextLabel", {
+        Position = UDim2.new(0, 14, 0, 4),
+        Size = UDim2.new(1, -112, 0, 20),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = row,
+    })
+    local valueLbl = new("TextLabel", {
+        Position = UDim2.new(1, -100, 0, 4),
+        Size = UDim2.new(0, 86, 0, 20),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = THEME.accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "",
+        Parent = row,
+    })
+
+    local track = new("TextButton", {
+        Position = UDim2.new(0, 14, 0, 25),
+        Size = UDim2.new(1, -28, 0, 18),
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "",
+        Parent = row,
+    })
+    local bar = new("Frame", {
+        Position = UDim2.new(0, 0, 0.5, -3),
+        Size = UDim2.new(1, 0, 0, 6),
+        BackgroundColor3 = THEME.track,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = bar
+    local fill = new("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = THEME.accent,
+        BorderSizePixel = 0,
+        Parent = bar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = fill
+    local knob = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, 0, 0.5, 0),
+        Size = UDim2.new(0, 14, 0, 14),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BorderSizePixel = 0,
+        ZIndex = 2,
+        Parent = track,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = knob
+    new("UIStroke", { Color = THEME.accent, Thickness = 2 }).Parent = knob
+
+    local function refresh()
+        local v = getter()
+        local pct = 0
+        if maxV > minV then
+            pct = math.clamp((v - minV) / (maxV - minV), 0, 1)
+        end
+        fill.Size = UDim2.new(pct, 0, 1, 0)
+        knob.Position = UDim2.new(pct, 0, 0.5, 0)
+        valueLbl.Text = string.format("%." .. tostring(decimals) .. "f%s", v, suffix)
+    end
+
+    local function applyAt(x)
+        local ax = track.AbsolutePosition.X
+        local aw = math.max(1, track.AbsoluteSize.X)
+        local pct = math.clamp((x - ax) / aw, 0, 1)
+        local raw = minV + pct * (maxV - minV)
+        local steps = math.floor((raw - minV) / stepV + 0.5)
+        local v = minV + steps * stepV
+        v = math.clamp(v, minV, maxV)
+        local mult = 1 / stepV
+        v = math.floor(v * mult + 0.5) / mult
+        setter(v)
+        refresh()
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = applyAt
+            applyAt(input.Position.X)
+        end
+    end)
+
+    addRefresh(refresh)
+    refresh()
+    return row
+end
+
+local function addKeybindRow(text, slot)
+    local row = new("Frame", {
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = currentPage.frame,
+    })
+    place(row, 46)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = row
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.45 }).Parent = row
+    new("TextLabel", {
+        Position = UDim2.new(0, 14, 0, 0),
+        Size = UDim2.new(1, -156, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = row,
+    })
+    local btn = new("TextButton", {
+        Position = UDim2.new(1, -140, 0.5, -13),
+        Size = UDim2.new(0, 126, 0, 26),
+        BackgroundColor3 = THEME.panel2,
+        AutoButtonColor = true,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = THEME.text,
+        Text = "",
+        Parent = row,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        if capturingBind == slot then
+            capturingBind = nil
+            if refreshUI then refreshUI() end
+        else
+            startKeyCapture(slot)
+        end
+    end)
+
+    local function refresh()
+        if capturingBind == slot then
+            btn.Text = "Aperte a tecla..."
+            btn.TextSize = 10
+            btn.BackgroundColor3 = THEME.accent
+            btn.TextColor3 = THEME.onAccent
+        else
+            local key
+            if slot == "parry" then
+                key = CONFIG.ToggleParryKey
+            elseif slot == "counter" then
+                key = CONFIG.ToggleCounterKey
+            elseif slot == "breaker" then
+                key = CONFIG.APBreakerKey
+            else
+                key = CONFIG.DSyncKey
+            end
+            btn.Text = tostring(key or "-")
+            btn.TextSize = 12
+            btn.BackgroundColor3 = THEME.panel2
+            btn.TextColor3 = THEME.text
+        end
+    end
+    addRefresh(refresh)
+    refresh()
+    return row
+end
+
+local function addSegmented(text, options, getter, setter)
+    local row = new("Frame", {
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = currentPage.frame,
+    })
+    place(row, 46)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = row
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.45 }).Parent = row
+    new("TextLabel", {
+        Position = UDim2.new(0, 14, 0, 0),
+        Size = UDim2.new(1, -180, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 13,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = row,
+    })
+    local btnW = 66
+    local gap = 6
+    local totalW = #options * btnW + (#options - 1) * gap
+    local buttons = {}
+    for i, opt in ipairs(options) do
+        local offsetFromRight = 14 + totalW - (i - 1) * (btnW + gap)
+        local btn = new("TextButton", {
+            Position = UDim2.new(1, -offsetFromRight, 0.5, -13),
+            Size = UDim2.new(0, btnW, 0, 26),
+            BackgroundColor3 = THEME.panel2,
+            AutoButtonColor = true,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = THEME.text,
+            Text = opt.label,
+            Parent = row,
+        })
+        new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
+        new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.55 }).Parent = btn
+        btn.MouseButton1Click:Connect(function()
+            setter(opt.value)
+            if refreshUI then refreshUI() end
+        end)
+        buttons[#buttons + 1] = { btn = btn, value = opt.value }
+    end
+    local function refresh()
+        local cur = getter()
+        for _, b in ipairs(buttons) do
+            local active = (b.value == cur)
+            b.btn.BackgroundColor3 = active and THEME.accent or THEME.panel2
+            b.btn.TextColor3 = active and THEME.onAccent or THEME.subtext
+        end
+    end
+    addRefresh(refresh)
+    refresh()
+    return row
+end
+
+-- ================= HELPERS DE CUSTOMIZAÇÃO (CUSTOM) ================
+local COLOR_PRESETS = {
+    { name = "Vermelho", accent = Color3.fromRGB(255, 86, 86), bg = Color3.fromRGB(15, 17, 23), panel = Color3.fromRGB(26, 30, 41), grad = Color3.fromRGB(45, 15, 38) },
+    { name = "Roxo", accent = Color3.fromRGB(176, 108, 255), bg = Color3.fromRGB(14, 11, 26), panel = Color3.fromRGB(29, 24, 48), grad = Color3.fromRGB(46, 20, 86) },
+    { name = "Azul", accent = Color3.fromRGB(76, 156, 255), bg = Color3.fromRGB(10, 15, 26), panel = Color3.fromRGB(21, 31, 50), grad = Color3.fromRGB(16, 40, 92) },
+    { name = "Verde", accent = Color3.fromRGB(75, 220, 130), bg = Color3.fromRGB(10, 20, 15), panel = Color3.fromRGB(21, 38, 29), grad = Color3.fromRGB(12, 56, 36) },
+    { name = "Dourado", accent = Color3.fromRGB(255, 196, 70), bg = Color3.fromRGB(21, 18, 12), panel = Color3.fromRGB(38, 32, 21), grad = Color3.fromRGB(70, 45, 12) },
+    { name = "Rosa", accent = Color3.fromRGB(255, 95, 180), bg = Color3.fromRGB(20, 12, 20), panel = Color3.fromRGB(38, 22, 38), grad = Color3.fromRGB(78, 18, 62) },
+}
+
+local function colorChannelValue(c, channel)
+    if channel == "R" then
+        return math.floor(c.R * 255 + 0.5)
+    elseif channel == "G" then
+        return math.floor(c.G * 255 + 0.5)
+    end
+    return math.floor(c.B * 255 + 0.5)
+end
+
+local function makeColorSetter(field, channel)
+    return function(v)
+        local c = CONFIG[field] or Color3.fromRGB(255, 255, 255)
+        local val = math.clamp(math.floor(v + 0.5), 0, 255) / 255
+        local r, g, b = c.R, c.G, c.B
+        if channel == "R" then
+            r = val
+        elseif channel == "G" then
+            g = val
+        else
+            b = val
+        end
+        CONFIG[field] = Color3.new(r, g, b)
+        applyTheme()
+    end
+end
+
+local function addColorSliders(field, labelPrefix)
+    for _, ch in ipairs({ "R", "G", "B" }) do
+        addSlider(labelPrefix .. " " .. ch, 0, 255, 1, 0, "",
+            function() return colorChannelValue(CONFIG[field], ch) end,
+            makeColorSetter(field, ch))
+    end
+end
+
+local function addPresetGrid(presets)
+    local cols = 3
+    local gap = 5
+    local rowGap = 6
+    local rows = math.ceil(#presets / cols)
+    local cellW = (316 - gap * (cols - 1)) / cols
+    local cellH = 30
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Parent = currentPage.frame,
+    })
+    place(row, rows * cellH + (rows - 1) * rowGap)
+    for i, p in ipairs(presets) do
+        local col = (i - 1) % cols
+        local r = math.floor((i - 1) / cols)
+        local btn = new("TextButton", {
+            Position = UDim2.new(0, col * (cellW + gap), 0, r * (cellH + rowGap)),
+            Size = UDim2.new(0, cellW, 0, cellH),
+            BackgroundColor3 = p.accent,
+            AutoButtonColor = true,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = (luminance(p.accent) > 0.62) and Color3.fromRGB(24, 24, 30) or Color3.fromRGB(255, 255, 255),
+            Text = p.name,
+            Parent = row,
+        }, true)
+        new("UICorner", { CornerRadius = UDim.new(0, 8) }).Parent = btn
+        new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
+        btn.MouseButton1Click:Connect(function()
+            CONFIG.CustomAccent = p.accent
+            CONFIG.CustomBackground = p.bg
+            CONFIG.CustomPanel = p.panel
+            CONFIG.CustomGradientColor = p.grad
+            CONFIG.CustomGradient = true
+            applyTheme()
+        end)
+    end
+    return row
+end
+
+local function addThemePreview()
+    local row = new("Frame", {
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = currentPage.frame,
+    })
+    place(row, 56)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = row
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.45 }).Parent = row
+    local defs = {
+        { "Destaque", "accent" },
+        { "Fundo", "bg" },
+        { "Painel", "panel" },
+        { "Degradê", "grad" },
+    }
+    local sw = 68
+    local items = {}
+    for i, item in ipairs(defs) do
+        local box = new("Frame", {
+            Position = UDim2.new(0, 10 + (i - 1) * (sw + 6), 0, 7),
+            Size = UDim2.new(0, sw, 0, 24),
+            BackgroundColor3 = THEME.panel,
+            BorderSizePixel = 0,
+            Parent = row,
+        }, true)
+        new("UICorner", { CornerRadius = UDim.new(0, 6) }).Parent = box
+        new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.4 }).Parent = box
+        local lbl = new("TextLabel", {
+            Position = UDim2.new(0, 10 + (i - 1) * (sw + 6), 0, 34),
+            Size = UDim2.new(0, sw, 0, 14),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 9,
+            TextColor3 = THEME.subtext,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            Text = item[1],
+            Parent = row,
+        })
+        items[i] = { box = box, lbl = lbl, role = item[2] }
+    end
+    local function refresh()
+        for _, it in ipairs(items) do
+            if it.role == "grad" then
+                it.box.BackgroundColor3 = CONFIG.CustomGradientColor
+            else
+                it.box.BackgroundColor3 = THEME[it.role]
+            end
+            it.lbl.TextColor3 = THEME.subtext
+        end
+    end
+    addRefresh(refresh)
+    refresh()
+    return row
+end
+
+-- ================= PÁGINA: AUTO PARRY ==============================
+currentPage = addPage("parry", "PARRY")
+addSection("AUTO PARRY")
+addToggle("Auto Parry", function()
+    return CONFIG.AutoParry
+end, setAutoParry)
+addToggle("Parar M1 dos inimigos", function()
+    return CONFIG.ParryM1
+end, function(v)
+    CONFIG.ParryM1 = v
+end)
+addToggle("Parar Crit (M2) dos inimigos", function()
+    return CONFIG.ParryCrit
+end, function(v)
+    CONFIG.ParryCrit = v
+end)
+addSlider("Antecedência do Block (lead)", 0, 120, 1, 0, " ms",
+    function() return CONFIG.ParryLeadMs end,
+    function(v) CONFIG.ParryLeadMs = math.floor(v + 0.5) end)
+addSlider("Tempo segurando após o golpe", 0, 400, 1, 0, " ms",
+    function() return CONFIG.BlockHoldAfterHitMs end,
+    function(v) CONFIG.BlockHoldAfterHitMs = math.floor(v + 0.5) end)
+addSlider("Alcance do parry", 5, 80, 1, 0, " studs",
+    function() return CONFIG.ParryRange end,
+    function(v) CONFIG.ParryRange = math.floor(v + 0.5) end)
+addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
+    function() return CONFIG.ParryFOV end,
+    function(v) CONFIG.ParryFOV = math.clamp(math.floor(v + 0.5), 30, 360) end)
+addInfo("Tecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 30)
+
+-- ================= PÁGINA: AUTO COUNTER ============================
+currentPage = addPage("counter", "COUNTER")
+addSection("AUTO COUNTER")
+addToggle("Auto Counter", function()
+    return CONFIG.AutoCounter
+end, setAutoCounter)
+addToggle("Counter pela tecla R (input real)", function()
+    return CONFIG.CounterUseKeyPress
+end, function(v)
+    CONFIG.CounterUseKeyPress = v
+end)
+addSlider("Delay do counter (ms)", 0, 2000, 1, 0, " ms",
+    function() return CONFIG.CounterDelayMs end,
+    function(v) CONFIG.CounterDelayMs = math.floor(v + 0.5) end)
+addSlider("Alcance do counter", 5, 100, 1, 0, " studs",
+    function() return CONFIG.CounterRange end,
+    function(v) CONFIG.CounterRange = math.floor(v + 0.5) end)
+addSlider("FOV do Auto Counter (graus)", 30, 360, 5, 0, "°",
+    function() return CONFIG.CounterFOV end,
+    function(v) CONFIG.CounterFOV = math.clamp(math.floor(v + 0.5), 30, 360) end)
+addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
+    function() return CONFIG.CounterMinIntervalMs end,
+    function(v) CONFIG.CounterMinIntervalMs = math.floor(v + 0.5) end)
+addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
+
+-- ================= PÁGINA: AP BREAKER ==============================
+currentPage = addPage("breaker", "AP BREAKER")
+addSection("AP BREAKER")
+addToggle("AP Breaker (animações falsas M1)", function()
+    return CONFIG.APBreaker
+end, setAPBreaker)
+addSlider("Intervalo entre animações falsas (ms)", 30, 1000, 1, 0, " ms",
+    function() return CONFIG.APBreakerDelayMs end,
+    function(v) CONFIG.APBreakerDelayMs = math.floor(v + 0.5) end)
+local apbStatus = addInfo("", 26)
+local apbCounts = addInfo("", 30)
+local function refreshAPBStatus()
+    if CONFIG.APBreaker then
+        apbStatus.Text = "Estado: ATIVO — spam de animações M1 falsas (sem M1 real)"
+        apbCounts.Text = string.format(
+            "Animações M1 falsas tocadas: %d  (sem M1 real/remotes)",
+            state.apBreakerCount or 0
+        )
+    else
+        apbStatus.Text = "Estado: desligado"
+        apbCounts.Text = ""
+    end
+end
+addRefresh(refreshAPBStatus)
+addInfo("Somente animações falsas: carrega e toca apenas a animação 1stM1 do jogo no nosso Animator (parando e tocando de novo a cada intervalo), sem chamar M1, sem remotes de combate, sem hitbox, dano ou passos. As animações do personagem replicam para os inimigos, e o Auto Parry deles (que escuta as animações — o nosso também) reage. Tecla padrão: F10 (configure em SETTINGS → KEYBINDS).", 62)
+
+-- ================= PÁGINA: CUSTOM (TEMA DO MENU) ====================
+currentPage = addPage("custom", "CUSTOM")
+addSection("CUSTOM • PRESETS")
+addPresetGrid(COLOR_PRESETS)
+addSection("CUSTOM • PRÉVIA")
+addThemePreview()
+addSection("CUSTOM • CORES (RGB 0–255)")
+addInfo("As cores mudam na hora em todo o menu CV Hub. Ajuste R, G e B de cada parte:", 26)
+addColorSliders("CustomAccent", "Destaque")
+addColorSliders("CustomBackground", "Fundo")
+addColorSliders("CustomPanel", "Painel")
+addSection("CUSTOM • DEGRADÊ")
+addToggle("Degradê no fundo do menu", function()
+    return CONFIG.CustomGradient
+end, function(v)
+    CONFIG.CustomGradient = v and true or false
+    applyTheme()
+end)
+addSlider("Ângulo do degradê", 0, 360, 1, 0, "°",
+    function() return CONFIG.CustomGradientAngle end,
+    function(v)
+        CONFIG.CustomGradientAngle = math.floor(v + 0.5)
+        applyTheme()
+    end)
+addColorSliders("CustomGradientColor", "Degradê")
+addSlider("Transparência do fundo", 0.00, 0.60, 0.01, 2, "",
+    function() return CONFIG.CustomBackgroundTransparency end,
+    function(v)
+        CONFIG.CustomBackgroundTransparency = v
+        applyTheme()
+    end)
+
+-- ================= PÁGINA: SETTINGS ================================
+currentPage = addPage("settings", "SETTINGS")
+addSection("KEYBINDS")
+addKeybindRow("Tecla do Auto Parry", "parry")
+addSegmented("Modo do Auto Parry", {
+    { label = "Toggle", value = "toggle" },
+    { label = "Hold", value = "hold" },
+}, function()
+    return CONFIG.ParryActivationMode
+end, setParryActivationMode)
+addKeybindRow("Tecla do Auto Counter", "counter")
+addKeybindRow("Tecla do AP Breaker", "breaker")
+addKeybindRow("Tecla do Dsync", "dsync")
+addInfo("Clique no botão da tecla e aperte a nova tecla (Esc cancela).\nToggle = aperta e alterna ON/OFF; Hold = só fica ON enquanto segura.\nRightShift mostra/oculta a UI • F6 liga/desliga tudo • F9 abre o console do Roblox.\nMobile: use a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) ou os toggles do menu.", 62)
+
+addSection("DSYNC")
+addToggle("Dsync (oponentes veem você parado/lagado)", function()
+    return CONFIG.DSync
+end, setDsync)
+addSlider("Offset do Dsync (studs)", 0.5, 5.0, 0.1, 1, " studs",
+    function() return CONFIG.DSyncOffsetStuds end,
+    function(v) CONFIG.DSyncOffsetStuds = v end)
+local dsyncStatus = addInfo("", 26)
+addRefresh(function()
+    if CONFIG.DSync and state.dsyncActive then
+        dsyncStatus.Text = "Estado: ATIVO — oponentes veem você parado/lagado"
+    elseif not (dsyncHookMetamethod and dsyncCheckCaller) then
+        dsyncStatus.Text = "Estado: desligado (executor sem hookmetamethod/checkcaller)"
+    else
+        dsyncStatus.Text = "Estado: desligado"
+    end
+end)
+addInfo("Dsync: na tela dos oponentes você fica parado/lagado na posição antiga, mas no seu cliente continua andando e batendo. Usa hook de CFrame (hookmetamethod) do executor. Tecla padrão: F11 (configure em Tecla do Dsync).", 44)
+
+addSection("VISUAL")
+addToggle("Mostrar anéis de alcance no chão", function()
+    return CONFIG.ShowRangeIndicator
+end, function(v)
+    CONFIG.ShowRangeIndicator = v
+end)
+addToggle("Mostrar FOV em cone no chão", function()
+    return CONFIG.ShowFOVIndicator
+end, function(v)
+    CONFIG.ShowFOVIndicator = v
+end)
+if UserInputService.TouchEnabled == true then
+    addToggle("Mostrar barra touch (mobile)", function()
+        return CONFIG.MobileControls ~= false
+    end, function(v)
+        CONFIG.MobileControls = v and true or false
+        if state.mobile and state.mobile.refresh then
+            state.mobile.refresh()
+        end
+    end)
+end
+
+addSection("AJUSTES")
+addToggle("Revalidar alcance ao executar", function()
+    return CONFIG.RangeCheckAtPress
+end, function(v)
+    CONFIG.RangeCheckAtPress = v
+end)
+addToggle("Debug interno (sem console)", function()
+    return CONFIG.Debug
+end, function(v)
+    CONFIG.Debug = v
+end)
+addToggle("Auto salvar configurações", function()
+    return CONFIG.AutoSave
+end, function(v)
+    CONFIG.AutoSave = v and true or false
+    if CONFIG.AutoSave then
+        cfgSaveNow(true)
+    end
+end)
+addToggle("Esconder console do Roblox (travar F9)", function()
+    return CONFIG.HideDevConsole
+end, function(v)
+    CONFIG.HideDevConsole = v and true or false
+    if CONFIG.HideDevConsole then
+        hideDevConsole()
+    end
+end)
+addSlider("Compensação de ping", 0.0, 2.0, 0.1, 1, "x",
+    function() return CONFIG.PingCompensation end,
+    function(v) CONFIG.PingCompensation = v end)
+addInfo("Config é salva automaticamente em CVHub_config.lua (writefile/readfile) e recarregada na próxima injeção.", 26)
+
+addSection("SCRIPT")
+local unloadBtn = new("TextButton", {
+    BackgroundColor3 = Color3.fromRGB(92, 32, 38),
+    AutoButtonColor = true,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = Color3.fromRGB(255, 230, 230),
+    Text = "Descarregar script (Unload)",
+    Parent = currentPage.frame,
+})
+place(unloadBtn, 46)
+new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = unloadBtn
+new("UIStroke", { Color = THEME.accent, Thickness = 1, Transparency = 0.25 }).Parent = unloadBtn
+unloadBtn.MouseButton1Click:Connect(function()
+    if unloadScript then
+        unloadScript()
+    end
+end)
+addInfo("RightShift mostra/oculta toda a UI do CV Hub (inclusive o ícone).\nBotão \"–\" minimiza no ícone flutuante; arraste pela barra de título para mover.\nMobile: o menu se ajusta à tela; use a barra touch flutuante para ligar/desligar sem teclado.", 46)
+
+selectPage("parry")
+
+-- ------------------------- Janela: arrastar -----------------------
+local dragStart = nil
+
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        if state.mobile then
+            state.mobile.moved = true
+        end
+        dragStart = {
+            x = main.AbsolutePosition.X,
+            y = main.AbsolutePosition.Y,
+            px = input.Position.X,
+            py = input.Position.Y,
+        }
+    end
+end)
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+        if activeSlider then
+            activeSlider(input.Position.X)
+        end
+        if dragStart then
+            local dx = input.Position.X - dragStart.px
+            local dy = input.Position.Y - dragStart.py
+            main.Position = UDim2.new(0, dragStart.x + dx, 0, dragStart.y + dy)
+        end
+    end
+end))
+
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        activeSlider = nil
+        dragStart = nil
+    end
+end))
+
+-- ------------------------- Minimizar / ocultar ---------------------
+local floatBtn = new("TextButton", {
+    Name = "OpenButton",
+    Position = UDim2.new(0, 16, 0, 120),
+    Size = UDim2.new(0, 44, 0, 44),
+    BackgroundColor3 = THEME.accent,
+    AutoButtonColor = true,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    Text = "CV",
+    Parent = menuGui,
+})
+new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = floatBtn
+new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.2 }).Parent = floatBtn
+
+-- RightShift: mostra ou oculta TODA a UI (inclusive o ícone CV).
+-- Botão "–": minimiza deixando só o ícone CV; clicar no CV reabre o menu.
+local function setMenuVisible(v)
+    v = v and true or false
+    main.Visible = v
+    floatBtn.Visible = false
+end
+
+local function minimizeToIcon()
+    main.Visible = false
+    floatBtn.Visible = true
+end
+
+toggleMenu = function()
+    if main.Visible or floatBtn.Visible then
+        setMenuVisible(false)
+    else
+        setMenuVisible(true)
+    end
+end
+
+minBtn.MouseButton1Click:Connect(function()
+    minimizeToIcon()
+end)
+
+floatBtn.MouseButton1Click:Connect(function()
+    setMenuVisible(true)
+end)
+
+do
+    local start = nil
+    floatBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            start = {
+                x = floatBtn.AbsolutePosition.X,
+                y = floatBtn.AbsolutePosition.Y,
+                px = input.Position.X,
+                py = input.Position.Y,
+            }
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if start and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local dx = input.Position.X - start.px
+            local dy = input.Position.Y - start.py
+            floatBtn.Position = UDim2.new(0, start.x + dx, 0, start.y + dy)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            start = nil
+        end
+    end))
+end
+
+setMenuVisible(CONFIG.ShowMenuOnStart ~= false)
+
+-- ===================== MOBILE / RESPONSIVO =========================
+cvhubInitMenuLayout({
+    state = state,
+    main = main,
+    new = new,
+    workspace = Workspace,
+    uis = UserInputService,
+})
+if UserInputService.TouchEnabled == true then
+    cvhubSetupMobile({
+        state = state,
+        config = CONFIG,
+        theme = THEME,
+        menuGui = menuGui,
+        new = new,
+        addRefresh = addRefresh,
+        track = track,
+        log = log,
+        uis = UserInputService,
+        triggerToggleAll = triggerToggleAll,
+        setAutoParry = setAutoParry,
+        setAutoCounter = setAutoCounter,
+        setAPBreaker = setAPBreaker,
+        setDsync = setDsync,
+    })
+end
+-- ------------------------- Refresh & estatísticas ------------------
+refreshUI = function()
+    for _, fn in ipairs(refreshers) do
+        pcall(fn)
+    end
+    if refreshTabStyles then
+        refreshTabStyles()
+    end
+end
+
+task.spawn(function()
+    while menuGui and menuGui.Parent do
+        pcall(function()
+            if state.mobile and state.mobile.updateLayout then
+                state.mobile.updateLayout(false)
+            end
+            subtitle.Text = string.format(
+                "Parry %s  •  Counter %s  •  APB %s  •  P:%d C:%d",
+                CONFIG.AutoParry and "ON" or "OFF",
+                CONFIG.AutoCounter and "ON" or "OFF",
+                CONFIG.APBreaker and "ON" or "OFF",
+                state.parries or 0,
+                state.counters or 0
+            )
+            if refreshAPBStatus then
+                refreshAPBStatus()
+            end
+        end)
+        task.wait(0.25)
+    end
+end)
+
+-- ========================== CLEANUP ================================
+local api = {}
+function api.Destroy()
+    devConsoleGuardAlive = false
+    dsyncLoopAlive = false
+    state.dsyncActive = false
+    state.dsyncLoc = nil
+    configSaverAlive = false
+    if CONFIG.AutoSave then
+        cfgSaveNow(true)
+    end
+    stopAPBreaker()
+    for _, c in ipairs(conns) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(conns)
+    pcall(function()
+        ContextActionService:UnbindAction("GakuranAutoCombat_ToggleAll")
+    end)
+    if rangeFolder then
+        pcall(function()
+            rangeFolder:Destroy()
+        end)
+        rangeFolder = nil
+    end
+    if menuGui then
+        pcall(function()
+            menuGui:Destroy()
+        end)
+        menuGui = nil
+    end
+    table.clear(themeBindings)
+    if state.heldBlock then
+        state.heldBlock = false
+        if Block then
+            pcall(Block.Unblock)
+        end
+    end
+    if ENV.GakuranAutoCombat == api then
+        ENV.GakuranAutoCombat = nil
+    end
+    log("[Gakuran AC] Script descarregado (unload).")
+end
+unloadScript = api.Destroy
+ENV.GakuranAutoCombat = api
+
+log(string.format(
+    "Carregado | Parry=%s Counter=%s APB=%s | RightShift=menu | F7=parry F8=counter F6=tudo",
+    tostring(CONFIG.AutoParry), tostring(CONFIG.AutoCounter), tostring(CONFIG.APBreaker)
+))
+end
+
+local cvHubOk, cvHubErr = pcall(CVHubMain)
+if not cvHubOk then
+    -- Fallback visual (nunca imprime no console): mostra o erro na tela para
+    -- ajudar a diagnosticar caso algo impeça o CV Hub de carregar.
+    pcall(function()
+        local Players = game:GetService("Players")
+        local parent = nil
+        local okCg, cg = pcall(function()
+            return game:GetService("CoreGui")
+        end)
+        if okCg and cg then
+            parent = cg
+        else
+            parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+        end
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "CVHubLoadError"
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 2147483647
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(0, 460, 0, 110)
+        lbl.Position = UDim2.new(0, 20, 0, 20)
+        lbl.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+        lbl.TextColor3 = Color3.fromRGB(255, 130, 130)
+        lbl.Font = Enum.Font.GothamMedium
+        lbl.TextSize = 13
+        lbl.TextWrapped = true
+        lbl.Text = "CV Hub erro ao carregar: " .. tostring(cvHubErr)
+        lbl.Parent = gui
+        gui.Parent = parent
+    end)
+end
