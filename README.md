@@ -26,11 +26,13 @@
   manda para todo mundo — não modifica nada do jogo):
    * "M1Windup" (CombatBroadcastURE) -> traz o instante exato (tempo
      de servidor) em que o M1 do inimigo vai acertar.
-   * "StyleCritWindup" (CombatBroadcastURE) -> traz speed, windup e
-     floor do crit do inimigo. Dá para calcular quando a hitbox abre:
-     max(windup, floor) segundos depois do início.
-   * Fallback: atributo "M2Cooldown" no personagem do inimigo (caso o
-     pacote do evento unreliable se perca).
+   * "StyleCritWindup" (CombatBroadcastURE) -> traz os coeficientes de
+     velocidade/remap do crit (preSpeed, postSpeed, clipThreshold). O
+     contato real acontece em clipThreshold / preSpeed segundos depois
+     do início (já com o piso CritWindupFloor aplicado pelo servidor).
+   * Fallback: atributo "M2Cooldown" no personagem do inimigo (para
+     estilos sem FX temporal do crit ou se o pacote unreliable se perder),
+     calculando o windup pelas mesmas funções do CombatConfig do jogo.
 
   Regras do jogo que o script respeita (extraídas do cliente):
    * Janela de perfect block = 0.125s após o Block.Activated chegar
@@ -289,6 +291,405 @@ local function cvhubSetupMobile(deps)
     refresh()
 end
 
+-- ===================== TIMING DO CRIT (M2) ==========================
+-- O evento StyleCritWindup carrega os mesmos tres numeros usados pelo
+-- CritCinematicFx.Windup do jogo: (preSpeed, postSpeed, clipThreshold).
+-- O contato/hitbox real acontece em clipThreshold / preSpeed (que ja inclui
+-- o piso CritWindupFloor). Quando o evento nao chega (estilos sem FX temporal
+-- ou pacote unreliable perdido), calculamos o timing pelo CombatConfig do jogo.
+local function cvhubCritSharedModule(state, rs, safeRequirePath, key, names)
+    local cached = state[key]
+    if cached == nil then
+        cached = safeRequirePath(rs, names) or false
+        state[key] = cached
+    end
+    if cached then
+        return cached
+    end
+    return nil
+end
+
+local function cvhubCritTimingFromConfig(state, model, getStyleKey, getCombatConfig, getCombatUtils, safeRequirePath, rs, speedHint)
+    local CC = getCombatConfig()
+    if not CC then
+        return nil
+    end
+    local style = getStyleKey(model)
+    local configKey = style
+    local awakened = cvhubCritSharedModule(state, rs, safeRequirePath, "modCombatAwakenedUtils", { "Shared", "Utils", "CombatAwakenedUtils" })
+    if awakened and type(awakened.ConfigKey) == "function" then
+        local ok, key = pcall(awakened.ConfigKey, model, style)
+        if ok and type(key) == "string" and key ~= "" then
+            configKey = key
+        end
+    end
+    local speed = tonumber(speedHint)
+    if not speed or speed <= 0 then
+        speed = 1
+        local CU = getCombatUtils()
+        if CU and type(CU.GetCharacterAttackSpeedMultiplier) == "function" then
+            local ok, v = pcall(CU.GetCharacterAttackSpeedMultiplier, model)
+            if ok and type(v) == "number" and v > 0 then
+                speed = v
+            end
+        end
+        if CC and type(CC.CapStyleM2HeightSpeed) == "function" then
+            local ok, v = pcall(CC.CapStyleM2HeightSpeed, configKey, speed)
+            if ok and type(v) == "number" and v > 0 then
+                speed = v
+            end
+        end
+        if CC and type(CC.GetStyleNumber) == "function" then
+            local ok, v = pcall(CC.GetStyleNumber, configKey, "M2SwingSpeed", 1)
+            if ok and type(v) == "number" and v > 0 then
+                speed = speed * v
+            end
+        end
+    end
+    local delay = nil
+    if CC and type(CC.GetStyleM2HitboxDelay) == "function" then
+        local variantId = nil
+        local step = cvhubCritSharedModule(state, rs, safeRequirePath, "modCombatStepUtils", { "Shared", "Utils", "CombatStepUtils" })
+        if step and type(step.ResolveM2VariantId) == "function" then
+            local ok, v = pcall(step.ResolveM2VariantId, style, model)
+            if ok and type(v) == "string" then
+                variantId = v
+            end
+        end
+        local hakariDouble = (style == "hakari" and model:GetAttribute("HakariM2DoubleWindow") == true)
+        local ok, v = pcall(CC.GetStyleM2HitboxDelay, configKey, hakariDouble, variantId)
+        if ok and type(v) == "number" then
+            delay = v
+        end
+    end
+    if not delay and CC and type(CC.GetStyleNumber) == "function" then
+        local ok, v = pcall(CC.GetStyleNumber, configKey, "M2HitboxDelay", 0.3)
+        if ok and type(v) == "number" then
+            delay = v
+        end
+    end
+    if not delay then
+        local d = CC and type(CC.M2) == "table" and CC.M2.DefaultHitboxDelay
+        delay = (type(d) == "number" and d) or 0.3
+    end
+    local windup
+    if CC and type(CC.GetScaledHitboxDelay) == "function" then
+        local ok, v = pcall(CC.GetScaledHitboxDelay, delay, speed)
+        if ok and type(v) == "number" then
+            windup = v
+        end
+    end
+    if not windup then
+        local extra = 0.012
+        if CC and type(CC.Shared) == "table" and type(CC.Shared.HitboxWindupExtra) == "number" then
+            extra = CC.Shared.HitboxWindupExtra
+        end
+        windup = (delay + extra) / math.max(0.05, speed)
+    end
+    local floor = 0
+    if CC and type(CC.M2) == "table" and type(CC.M2.MinWindup) == "number" then
+        floor = CC.M2.MinWindup
+    end
+    local tuning = cvhubCritSharedModule(state, rs, safeRequirePath, "modBalance1212Tuning", { "Shared", "Config", "Balance1212Tuning" })
+    if tuning and type(tuning.CritWindupFloor) == "function" then
+        local ok, v = pcall(tuning.CritWindupFloor, style, floor, speed)
+        if ok and type(v) == "number" and v > 0 then
+            floor = v
+        end
+    end
+    local hitWindup = math.max(windup or 0, floor or 0)
+    if hitWindup <= 0 then
+        hitWindup = 0.4
+    end
+    local hitDur = 0.15 / math.max(0.05, speed)
+    if CC and type(CC.GetStyleM2HitboxDuration) == "function" then
+        local ok, v = pcall(CC.GetStyleM2HitboxDuration, configKey)
+        if ok and type(v) == "number" and v > 0 then
+            hitDur = v / math.max(0.05, speed)
+        end
+    end
+    return hitWindup, speed, hitDur
+end
+
+-- Traduz os argumentos do StyleCritWindup (preSpeed, postSpeed, remapClip)
+-- para o instante real do contato/hitbox. A fonte principal passa a ser o
+-- proprio CombatConfig do jogo (mesmas funcoes do startCrit); os argumentos
+-- do evento ficam como fallback e para logs/velocidade.
+local function cvhubCritResolveTiming(state, model, getStyleKey, getCombatConfig, getCombatUtils, safeRequirePath, rs, preSpeed, postSpeed, remapClip, defaultDurMs, fallbackWindupMs)
+    local pre = tonumber(preSpeed)
+    local post = tonumber(postSpeed)
+    local clip = tonumber(remapClip)
+    local durMs = tonumber(defaultDurMs) or 150
+    local spd = (post and post > 0) and post or ((pre and pre > 0) and pre or 1)
+    local wCfg, sCfg, dCfg = cvhubCritTimingFromConfig(
+        state, model, getStyleKey, getCombatConfig, getCombatUtils,
+        safeRequirePath, rs, nil
+    )
+    if wCfg and wCfg > 0 then
+        local outSpd = (sCfg and sCfg > 0) and sCfg or spd
+        local outDur = dCfg or (durMs / 1000 / math.max(outSpd, 0.05))
+        return math.clamp(wCfg, 0.03, 1.5), outSpd, math.clamp(outDur, 0.05, 0.65), "config"
+    end
+    if clip and clip > 0 and pre and pre > 0 then
+        -- Coeficientes do CritCinematicFx.Windup: o contato ocorre em clip/pre.
+        local wind = math.clamp(clip / pre, 0.03, 1.5)
+        local dur = durMs / 1000 / math.max(spd, 0.05)
+        return wind, spd, math.clamp(dur, 0.05, 0.65), "event"
+    end
+    local w = (tonumber(fallbackWindupMs) or 450) / 1000
+    local dur = durMs / 1000 / math.max(spd, 0.05)
+    return math.clamp(w, 0.03, 1.5), spd, math.clamp(dur, 0.05, 0.65), "fallback"
+end
+
+-- Calibra a latencia de ida (servidor -> cliente) usando o serverStart que vem
+-- no M1Windup. Isso evita depender de GetNetworkPing ser ida ou ida+volta.
+local function cvhubRecordLatency(state, serverStart, nowServer)
+    if type(serverStart) ~= "number" or type(nowServer) ~= "number" then
+        return
+    end
+    local lag = nowServer - serverStart
+    if lag <= 0 or lag > 0.75 then
+        return
+    end
+    local list = state.latencySamples
+    if not list then
+        list = {}
+        state.latencySamples = list
+    end
+    list[#list + 1] = lag
+    if #list > 8 then
+        table.remove(list, 1)
+    end
+    local lo, lo2 = math.huge, math.huge
+    for i = 1, #list do
+        local v = list[i]
+        if v < lo then
+            lo2 = lo
+            lo = v
+        elseif v < lo2 then
+            lo2 = v
+        end
+    end
+    state.measuredLatency = (#list >= 3 and lo2 or lo)
+end
+
+local function cvhubLatency(state, getPingFn)
+    local measured = state.measuredLatency
+    if type(measured) == "number" and measured > 0 then
+        return measured
+    end
+    local p = 0
+    if type(getPingFn) == "function" then
+        local ok, v = pcall(getPingFn)
+        if ok and type(v) == "number" and v > 0 then
+            p = v
+        end
+    end
+    -- Fallback enquanto nao houve M1Windup: metade do ping (RTT) como ida.
+    return p * 0.5
+end
+
+-- Antecedencia total do Block. O Block.lua manda o timestamp do cliente
+-- (GetServerTimeNow) junto com o Activated, entao o alvo seguro fica ~100ms
+-- antes do golpe: cobre tanto validacao por timestamp quanto por chegada no
+-- servidor em pings normais, sem passar da janela de 125ms.
+local function cvhubPressLead(config)
+    local leadS = math.max(0, (tonumber(config.ParryLeadMs) or 60) / 1000)
+    local comp = math.clamp(tonumber(config.PingCompensation) or 1, 0.5, 1.5)
+    local total = leadS + (0.035 * comp)
+    return math.clamp(total, 0.04, 0.10)
+end
+
+-- Log de diagnostico em arquivo (somente com Debug ligado). Fica no workspace
+-- do executor como CVHub_debug_log.txt; nao usa print/warn no console.
+local CVHUB_DIAG_ATTRS = {
+    "Blocking", "GuardBroken", "PerfectBlocking", "Parried", "ParryWindowDisabled",
+    "ParryBuffered", "Stunned", "GrabSlamDefend", "Equip", "CantAnything", "M2Cooldown",
+}
+
+local function cvhubDiag(state, enabled, msg)
+    if not enabled or type(writefile) ~= "function" then
+        return
+    end
+    local buf = state.diagBuffer
+    if not buf then
+        buf = {}
+        state.diagBuffer = buf
+    end
+    local now = (type(tick) == "function") and tick() or os.clock()
+    buf[#buf + 1] = string.format("[%.3f] %s", now, tostring(msg))
+    if #buf > 160 then
+        table.remove(buf, 1)
+    end
+    pcall(writefile, "CVHub_debug_log.txt", table.concat(buf, "\n") .. "\n")
+end
+
+local function cvhubResolveBind(v)
+    if typeof(v) == "EnumItem" then
+        return v
+    end
+    if type(v) == "string" then
+        local ok, key = pcall(function()
+            return Enum.KeyCode[v]
+        end)
+        if ok and key then
+            return key
+        end
+        ok, key = pcall(function()
+            return Enum.UserInputType[v]
+        end)
+        if ok and key then
+            return key
+        end
+    end
+    return nil
+end
+
+local function cvhubMatchesBind(bind, input)
+    if not bind or not input then
+        return false
+    end
+    local etype = bind.EnumType
+    if etype == Enum.KeyCode then
+        return input.KeyCode == bind
+    end
+    if etype == Enum.UserInputType then
+        return input.UserInputType == bind
+    end
+    return false
+end
+
+local function cvhubBindFromInput(input)
+    if not input then
+        return nil
+    end
+    local kc = input.KeyCode
+    if kc and kc ~= Enum.KeyCode.Unknown then
+        return kc
+    end
+    local ut = input.UserInputType
+    if ut and ut ~= Enum.UserInputType.None then
+        local ok, name = pcall(function()
+            return ut.Name
+        end)
+        if ok and type(name) == "string" and string.match(name, "^MouseButton%d+$") then
+            return ut
+        end
+    end
+    return nil
+end
+
+local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowServer, getCombatConfig, getCombatUtils)
+    if not attacker or not localChar then
+        return true, "sem alvo"
+    end
+    local function flagTrue(name)
+        local ok, v = pcall(function()
+            return localChar:GetAttribute(name)
+        end)
+        return ok and v == true
+    end
+    if flagTrue("IFRAMES") then return false, "IFRAMES" end
+    if flagTrue("EvasiveIFrames") then return false, "EvasiveIFrames" end
+    if flagTrue("PerfectBlocking") then return false, "PerfectBlocking" end
+    if flagTrue("Blocking") then return false, "Blocking" end
+    if flagTrue("Downed") then return false, "Downed" end
+
+    local CU = getCombatUtils()
+    local CC = getCombatConfig()
+    if not CU or not CC then
+        return true, "sem config"
+    end
+    local aRoot = attacker:FindFirstChild("HumanoidRootPart")
+    local lRoot = localChar:FindFirstChild("HumanoidRootPart")
+    if not aRoot or not lRoot then
+        return true, "sem root"
+    end
+
+    local height = nil
+    if type(CU.GetCharacterHeight) == "function" then
+        local ok, h = pcall(CU.GetCharacterHeight, attacker)
+        if ok and type(h) == "number" then
+            height = h
+        end
+    end
+    local sizeMul = 1
+    if height and type(CU.GetHitboxSizeMultiplier) == "function" then
+        local ok, v = pcall(CU.GetHitboxSizeMultiplier, height)
+        if ok and type(v) == "number" and v > 0 then
+            sizeMul = v
+        end
+    end
+    local offsetMul = 1
+    if height and type(CU.GetHitboxOffsetMultiplier) == "function" then
+        local ok, v = pcall(CU.GetHitboxOffsetMultiplier, height)
+        if ok and type(v) == "number" and v > 0 then
+            offsetMul = v
+        end
+    end
+
+    local boxSize = Vector3.new(4, 4, 4) * sizeMul
+    local forwardOffset = 4 * offsetMul
+    if type(CC.GetStyleHitboxForwardOffset) == "function" then
+        local ok, v = pcall(CC.GetStyleHitboxForwardOffset, style, "M1")
+        if ok and type(v) == "number" then
+            forwardOffset = v * offsetMul
+        end
+    end
+    if type(CU.ExtendMeleeHitbox) == "function" then
+        local ok, newSize, newOffset = pcall(CU.ExtendMeleeHitbox, attacker, boxSize, forwardOffset)
+        if ok then
+            if typeof(newSize) == "Vector3" then
+                boxSize = newSize
+            end
+            if type(newOffset) == "number" then
+                forwardOffset = newOffset
+            end
+        end
+    end
+    local gap = (forwardOffset - (boxSize.Z * 0.5)) - 1
+    if gap > 0 then
+        boxSize = boxSize + Vector3.new(0, 0, gap)
+        forwardOffset = forwardOffset - (gap * 0.5)
+    end
+
+    local stepStuds = 0
+    if type(CC.GetStyleM1StepForwardStuds) == "function" then
+        local ok, v = pcall(CC.GetStyleM1StepForwardStuds, style, combo or 1)
+        if ok and type(v) == "number" and v > 0 then
+            stepStuds = v
+        end
+    end
+
+    local dt = math.clamp((tonumber(hitTime) or nowServer) - nowServer, 0, 0.4)
+    local aVel = aRoot.AssemblyLinearVelocity
+    if typeof(aVel) ~= "Vector3" then
+        aVel = Vector3.new(0, 0, 0)
+    end
+    local lVel = lRoot.AssemblyLinearVelocity
+    if typeof(lVel) ~= "Vector3" then
+        lVel = Vector3.new(0, 0, 0)
+    end
+    local aPos = aRoot.Position + (aVel * dt)
+    local lPos = lRoot.Position + (lVel * dt)
+    local cf = CFrame.new(aPos) * aRoot.CFrame.Rotation * CFrame.new(0, 0, -forwardOffset)
+    local okPt, p = pcall(function()
+        return cf:PointToObjectSpace(lPos)
+    end)
+    if not okPt or typeof(p) ~= "Vector3" then
+        return true, "sem geometria"
+    end
+
+    local margin = 1.4
+    local maxX = (boxSize.X * 0.5) + margin
+    local maxY = (boxSize.Y * 0.5) + margin
+    local maxZ = (boxSize.Z * 0.5) + margin + math.min(stepStuds, 8) * 0.8
+    if math.abs(p.X) <= maxX and math.abs(p.Y) <= maxY and math.abs(p.Z) <= maxZ then
+        return true, "dentro"
+    end
+    return false, string.format("fora dx=%.2f dy=%.2f dz=%.2f", p.X, p.Y, p.Z)
+end
+
 local function CVHubMain()
 local ENV = (getgenv and getgenv()) or _G
 if ENV.GakuranAutoCombat and typeof(ENV.GakuranAutoCombat.Destroy) == "function" then
@@ -330,6 +731,7 @@ local CONFIG = {
     ShowMenuOnStart  = true,
 
     -- ----- AUTO PARRY -----
+    AntiBugM1 = true,           -- só ativa o parry de M1 se o hitbox do M1 for realmente acertar
     ParryM1   = true,          -- parar M1 dos inimigos
     ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
     ParryRange = 26,           -- distância máx. (studs) para considerar o inimigo
@@ -474,6 +876,14 @@ local function cfgLoad()
 end
 
 cfgLoad()
+
+-- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
+-- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
+-- pular e migra uma vez para F7. Depois o usuario pode redefinir livremente.
+if (CONFIG.ToggleParryKey == "Space" or CONFIG.ToggleParryKey == "ButtonA") and CONFIG.AutoParry == false then
+    CONFIG.ToggleParryKey = "F7"
+    CONFIG.AutoParry = true
+end
 
 local configSaverAlive = true
 local lastSavedConfigText = nil
@@ -767,6 +1177,8 @@ local state = {
     dsyncOriginalIndex = nil, -- __index original do game
     parries = 0,
     counters = 0,
+    measuredLatency = nil,    -- latencia de ida medida pelo serverStart do M1Windup
+    latencySamples = nil,     -- amostras recentes de latencia de ida
 }
 
 local conns = {}
@@ -789,6 +1201,13 @@ local function getPing()
     end
     return 0
 end
+
+cvhubDiag(state, CONFIG.Debug, string.format(
+    "INIT AutoParry=%s ParryM1=%s ParryCrit=%s LeadMs=%.0f PingComp=%.2f getPing=%.4f toggleKey=%s block=%s m2=%s",
+    tostring(CONFIG.AutoParry), tostring(CONFIG.ParryM1), tostring(CONFIG.ParryCrit),
+    tonumber(CONFIG.ParryLeadMs) or 0, tonumber(CONFIG.PingCompensation) or 1,
+    getPing(), tostring(CONFIG.ToggleParryKey), tostring(Block ~= nil), tostring(M2 ~= nil)
+))
 
 local function getLocalChar()
     local char = LocalPlayer.Character
@@ -1031,11 +1450,23 @@ local function pressBlock(kind, releaseAt)
         log("[Gakuran AC] Block.Block erro:", err)
         return false
     end
+    -- Mantem o mesmo "credito" de input que o CombatInputReplication do jogo grava.
+    local credit = rawget(_G, "__GakuranAcCombatInputCreditAt")
+    if type(credit) ~= "table" then
+        credit = {}
+        rawset(_G, "__GakuranAcCombatInputCreditAt", credit)
+    end
+    credit["Block.Activated"] = (type(tick) == "function") and tick() or os.clock()
 
     local now = serverNow()
     state.heldBlock = true
     state.blockStartedAt = now
     state.blockReleaseAt = releaseAt or (now + 0.3)
+    cvhubDiag(state, CONFIG.Debug, string.format(
+        "BLOCK_PRESS kind=%s now=%.3f blockingAttr=%s equip=%s guard=%s parryDisabled=%s",
+        tostring(kind), now, tostring(char:GetAttribute("Blocking")), tostring(char:GetAttribute("Equip")),
+        tostring(char:GetAttribute("GuardBroken")), tostring(char:GetAttribute("ParryWindowDisabled"))
+    ))
     -- Obs.: o próprio Block.lua, depois de min(ping*2+0.2, 0.7)s, limpa o
     -- atributo "Blocking" sozinho se o servidor não confirmar (BlockAck).
     -- Não precisamos de verificação extra aqui; apenas seguramos até
@@ -1043,7 +1474,7 @@ local function pressBlock(kind, releaseAt)
     return true
 end
 
-local function addHit(hitTime, tail, kind, src, fallback, fov)
+local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
     if type(hitTime) ~= "number" or hitTime ~= hitTime then
         return
     end
@@ -1079,6 +1510,7 @@ local function addHit(hitTime, tail, kind, src, fallback, fov)
         src = src,
         fallback = fallback and true or false,
         fov = (type(fov) == "number") and fov or CONFIG.ParryFOV,
+        combo = combo,
     }
 end
 
@@ -1648,7 +2080,8 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     end
 
     local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
-    addHit(hitTime, hold, "M1", charModel, false, CONFIG.ParryFOV)
+    local combo = getM1ComboFromAnimation(charModel, animId) or 1
+    addHit(hitTime, hold, "M1", charModel, false, CONFIG.ParryFOV, combo)
 
     if CONFIG.Debug then
         log(string.format(
@@ -1658,7 +2091,7 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     end
 end
 
-local function handleCritWindup(name, speed, windup, floor)
+local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     if type(name) ~= "string" then
         return
     end
@@ -1673,6 +2106,11 @@ local function handleCritWindup(name, speed, windup, floor)
     end
 
     state.lastCritBroadcast[model] = os.clock()
+    cvhubDiag(state, CONFIG.Debug, string.format(
+        "EVT StyleCritWindup name=%s pre=%s post=%s clip=%s dist=%.2f autoParry=%s parryCrit=%s",
+        tostring(name), tostring(preSpeed), tostring(postSpeed), tostring(remapClip),
+        dist, tostring(CONFIG.AutoParry), tostring(CONFIG.ParryCrit)
+    ))
 
     -- AUTO COUNTER (crit inimigo dentro do alcance e do FOV do counter)
     if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
@@ -1693,24 +2131,25 @@ local function handleCritWindup(name, speed, windup, floor)
             end
             return
         end
-        local spd = (type(speed) == "number" and speed > 0) and speed or 1
-        local w = (type(windup) == "number" and windup > 0) and windup or 0
-        local f = (type(floor) == "number" and floor > 0) and floor or 0
-        local wind = w > f and w or f
-        if wind <= 0 then
-            wind = msToSec(CONFIG.CritFallbackWindupMs)
-        end
+        local wind, spd, dur, windSrc = cvhubCritResolveTiming(
+            state, model, getStyleKey, getCombatConfig, getCombatUtils,
+            safeRequirePath, ReplicatedStorage, preSpeed, postSpeed, remapClip,
+            CONFIG.CritDefaultHitboxDurationMs, CONFIG.CritFallbackWindupMs
+        )
+        cvhubDiag(state, CONFIG.Debug, string.format(
+            "CRIT timing model=%s wind=%.3f src=%s spd=%.2f dur=%.3f lat=%.3f",
+            model.Name, wind, tostring(windSrc), spd, dur, cvhubLatency(state, getPing)
+        ))
 
-        local ping = getPing() * CONFIG.PingCompensation
-        local hitStart = serverNow() - ping + wind
-        local dur = math.clamp(msToSec(CONFIG.CritDefaultHitboxDurationMs) / spd, 0.05, 0.4)
-
+        local lat = cvhubLatency(state, getPing)
+        local hitStart = serverNow() - lat + wind
         addHit(hitStart, dur + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, false, CONFIG.ParryFOV)
 
         if CONFIG.Debug then
             log(string.format(
-                "StyleCritWindup de %s | dist=%.1f | speed=%.2f windup=%.2f floor=%.2f | hitbox em %.3fs",
-                model.Name, dist, spd, w, f, hitStart - serverNow()
+                "StyleCritWindup de %s | dist=%.1f | in=%.3f out=%.3f clip=%.3f | wind=%.3f (%s) speed=%.2f | hitbox em %.3fs",
+                model.Name, dist, tonumber(preSpeed) or 0, tonumber(postSpeed) or 0, tonumber(remapClip) or 0,
+                wind, windSrc, spd, hitStart - serverNow()
             ))
         end
     end
@@ -1736,6 +2175,10 @@ local function onCritAttribute(model)
     if lastB and (os.clock() - lastB) < 0.35 then
         return -- o StyleCritWindup já tratou esse crit
     end
+    cvhubDiag(state, CONFIG.Debug, string.format(
+        "EVT M2Cooldown model=%s dist=%.2f autoParry=%s parryCrit=%s lastB=%s",
+        model.Name, dist, tostring(CONFIG.AutoParry), tostring(CONFIG.ParryCrit), tostring(lastB)
+    ))
 
     if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
         if isInFOV(model, CONFIG.CounterFOV) then
@@ -1754,9 +2197,19 @@ local function onCritAttribute(model)
             end
             return
         end
-        local hitStart = serverNow() + msToSec(CONFIG.CritFallbackWindupMs)
-        addHit(hitStart, msToSec(CONFIG.CritDefaultHitboxDurationMs) + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, true, CONFIG.ParryFOV)
-        log(string.format("Crit (fallback atributo) de %s | dist=%.1f", model.Name, dist))
+        local wind, spd, dur = cvhubCritResolveTiming(
+            state, model, getStyleKey, getCombatConfig, getCombatUtils,
+            safeRequirePath, ReplicatedStorage, nil, nil, nil,
+            CONFIG.CritDefaultHitboxDurationMs, CONFIG.CritFallbackWindupMs
+        )
+        cvhubDiag(state, CONFIG.Debug, string.format(
+            "FALLBACK attr timing model=%s wind=%.3f spd=%.2f dur=%.3f lat=%.3f",
+            model.Name, wind, spd, dur, cvhubLatency(state, getPing)
+        ))
+        local lat = cvhubLatency(state, getPing)
+        local hitStart = serverNow() - lat + wind
+        addHit(hitStart, dur + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, true, CONFIG.ParryFOV)
+        log(string.format("Crit (fallback atributo) de %s | dist=%.1f | wind=%.3fs", model.Name, dist, wind))
     end
 end
 
@@ -1809,7 +2262,7 @@ local function onCharacterAnimation(model, trackObj)
     local hitTime = serverNow() + wind
     local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
     -- fallback = true: se chegar o broadcast M1Windup real, ele substitui este hit
-    addHit(hitTime, hold, "M1", model, true, CONFIG.ParryFOV)
+    addHit(hitTime, hold, "M1", model, true, CONFIG.ParryFOV, combo)
 
     if CONFIG.Debug then
         log(string.format(
@@ -1880,6 +2333,10 @@ end
 
 -- ====================== EVENTOS DE REDE ============================
 local function onPerfectBlocked(attackerName, victimName)
+    cvhubDiag(state, CONFIG.Debug, string.format(
+        "PERFECT_BLOCK attacker=%s victim=%s local=%s",
+        tostring(attackerName), tostring(victimName), tostring(LocalPlayer.Name)
+    ))
     local lc = getLocalChar()
     local myName = LocalPlayer.Name
     if victimName == myName or (lc and victimName == lc.Name) then
@@ -1891,6 +2348,15 @@ end
 local function onNetEvent(eventName, ...)
     if eventName == "M1Windup" then
         local charModel, animId, serverStart, hitTime, windup, speed = ...
+        cvhubRecordLatency(state, serverStart, serverNow())
+        state.diagM1Count = (state.diagM1Count or 0) + 1
+        if state.diagM1Count <= 3 or (state.diagM1Count % 25) == 0 then
+            cvhubDiag(state, CONFIG.Debug, string.format(
+                "EVT M1Windup name=%s lag=%.3f measuredLat=%s samples=%s",
+                tostring(charModel and charModel.Name), serverNow() - (tonumber(serverStart) or serverNow()),
+                tostring(state.measuredLatency), tostring(state.latencySamples and #state.latencySamples or 0)
+            ))
+        end
         local lcNow = getLocalChar()
         if lcNow and charModel == lcNow then
             -- M1Windup do nosso próprio personagem: serve para confirmar que o
@@ -1902,8 +2368,8 @@ local function onNetEvent(eventName, ...)
         end
 
     elseif eventName == "StyleCritWindup" then
-        local name, speed, windup, floor = ...
-        handleCritWindup(name, speed, windup, floor)
+        local name, preSpeed, postSpeed, remapClip = ...
+        handleCritWindup(name, preSpeed, postSpeed, remapClip)
 
     elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
         local attackerName, victimName = ...
@@ -1924,6 +2390,25 @@ track(ClientRemote.OnClientEvent:Connect(onNetEvent))
 -- ====================== LOOP PRINCIPAL =============================
 local function onHeartbeat()
     local now = serverNow()
+
+    if CONFIG.Debug then
+        local lcDiag = LocalPlayer.Character
+        if lcDiag then
+            local prev = state.diagLocalAttrs
+            if not prev then
+                prev = {}
+                state.diagLocalAttrs = prev
+            end
+            for i = 1, #CVHUB_DIAG_ATTRS do
+                local k = CVHUB_DIAG_ATTRS[i]
+                local v = lcDiag:GetAttribute(k)
+                if v ~= prev[k] then
+                    prev[k] = v
+                    cvhubDiag(state, true, string.format("ATTR %s=%s", k, tostring(v)))
+                end
+            end
+        end
+    end
 
     -- Verifica se a última tentativa de counter realmente iniciou o M2
     if state.counterVerifyAt and os.clock() >= state.counterVerifyAt then
@@ -1974,17 +2459,16 @@ local function onHeartbeat()
     end
 
     local cur = state.hits[1]
-    -- GetNetworkPing() é ida (cliente->servidor); GetServerTimeNow() é o
-    -- relógio do servidor. Então um Block() chamado quando serverNow()==S
-    -- chega ao servidor por volta de S + ping. Para o Activated chegar a
-    -- ~ParryLeadMs antes do golpe, disparamos em t - (ParryLeadMs/1000) - ping.
-    local ping = math.max(0, getPing() * CONFIG.PingCompensation)
-    local leadS = msToSec(CONFIG.ParryLeadMs)
-    local pressAt = cur.t - leadS - ping
+    -- O Block.lua envia o timestamp de servidor do cliente junto com o
+    -- Activated. Disparar ~cvhubPressLead(CONFIG) antes do golpe mantem o
+    -- timestamp dentro da janela de perfect block (0.125s), mesmo com ping.
+    local pressLead = cvhubPressLead(CONFIG)
+    local pressAt = cur.t - pressLead
 
     if state.heldBlock then
-        -- "Idade" do bloqueio no momento em que o golpe chega no servidor:
-        local age = cur.t - (state.blockStartedAt + ping)
+        -- "Idade" do bloqueio (timestamp de servidor enviado pelo Block.lua)
+        -- no momento em que o golpe chega.
+        local age = cur.t - state.blockStartedAt
         if age >= -0.03 and age <= 0.118 then
             -- Coberto pela janela de perfect block aberta pelo nosso Block()?
             -- Só estende o tempo de segurar o block.
@@ -1992,7 +2476,7 @@ local function onHeartbeat()
                 state.blockReleaseAt = cur.t + cur.tail
             end
             table.remove(state.hits, 1)
-        elseif (cur.t - now) > (leadS + ping + 0.05) then
+        elseif (cur.t - now) > (pressLead + 0.05) then
             -- Dá tempo de soltar e apertar de novo na hora certa
             releaseBlock("re-press")
         else
@@ -2036,6 +2520,21 @@ local function onHeartbeat()
                     end
                 end
             end
+            if inRange and CONFIG.AntiBugM1 and cur.kind == "M1" and cur.src then
+                local willHit, whyHit = cvhubM1WouldHit(
+                    cur.src, char, getStyleKey(cur.src), cur.combo,
+                    cur.t, now, getCombatConfig, getCombatUtils
+                )
+                if not willHit then
+                    inRange = false
+                    cancelReason = "Anti Bug M1: " .. tostring(whyHit)
+                    cvhubDiag(state, CONFIG.Debug, string.format(
+                        "ANTIBUG M1 cancel src=%s combo=%s style=%s reason=%s hitIn=%.3f",
+                        cur.src.Name, tostring(cur.combo), tostring(getStyleKey(cur.src)),
+                        tostring(whyHit), cur.t - now
+                    ))
+                end
+            end
             if not inRange then
                 if CONFIG.Debug then
                     log(string.format("Block cancelado: agressor %s (%s)", tostring(cancelReason or "fora do alcance"), tostring(cur.kind)))
@@ -2050,6 +2549,10 @@ local function onHeartbeat()
                     if cur.t + cur.tail > state.blockReleaseAt then
                         state.blockReleaseAt = cur.t + cur.tail
                     end
+                    cvhubDiag(state, CONFIG.Debug, string.format(
+                        "PRESS kind=%s now=%.3f hitAt=%.3f hitIn=%.3f pressLead=%.3f lat=%.3f",
+                        tostring(cur.kind), now, cur.t, cur.t - now, pressLead, cvhubLatency(state, getPing)
+                    ))
                     if CONFIG.Debug then
                         log(string.format("Block() para %s | hit em %.3fs", cur.kind, cur.t - now))
                     end
@@ -2453,18 +2956,7 @@ end
 
 -- ========================= TECLAS ==================================
 local function resolveKey(v)
-    if typeof(v) == "EnumItem" then
-        return v
-    end
-    if type(v) == "string" then
-        local ok, key = pcall(function()
-            return Enum.KeyCode[v]
-        end)
-        if ok and key then
-            return key
-        end
-    end
-    return nil
+    return cvhubResolveBind(v)
 end
 
 local keys = {
@@ -2493,7 +2985,7 @@ local function applyCapturedKey(kc)
     end
     capturingBind = nil
     if kc and kc ~= Enum.KeyCode.Unknown then
-        local name = kc.Name
+        local name = tostring(kc.Name)
         if slot == "parry" then
             CONFIG.ToggleParryKey = name
             keys.parry = kc
@@ -2551,7 +3043,7 @@ local function handleParryKeyUp()
 end
 
 -- F6 = toggle-all do script (ContextActionService com prioridade + fallback)
-if keys.all then
+if keys.all and keys.all.EnumType == Enum.KeyCode then
     pcall(function()
         ContextActionService:BindActionAtPriority(
             "GakuranAutoCombat_ToggleAll",
@@ -2572,40 +3064,43 @@ end
 track(UserInputService.InputBegan:Connect(function(input, processed)
     local kc = input.KeyCode
     -- Captura de keybind vem antes do "processed" e de qualquer atalho.
-    if capturingBind and kc ~= Enum.KeyCode.Unknown then
+    if capturingBind then
         if kc == Enum.KeyCode.Escape then
             capturingBind = nil
             if refreshUI then refreshUI() end
             return
         end
-        applyCapturedKey(kc)
+        local bind = cvhubBindFromInput(input)
+        if bind then
+            applyCapturedKey(bind)
+        end
         return
     end
     if processed then
         -- Mesmo se o CoreGui "consumir" o F6, ainda executa o toggle-all e
         -- garante que o console (se o bloqueio estiver ligado) fique escondido.
-        if keys.all and kc == keys.all then
+        if cvhubMatchesBind(keys.all, input) then
             hideDevConsole()
             triggerToggleAll()
         end
         return
     end
-    if keys.menu and kc == keys.menu then
+    if cvhubMatchesBind(keys.menu, input) then
         if toggleMenu then
             toggleMenu()
         end
-    elseif keys.parry and kc == keys.parry then
+    elseif cvhubMatchesBind(keys.parry, input) then
         handleParryKeyDown()
-    elseif keys.counter and kc == keys.counter then
+    elseif cvhubMatchesBind(keys.counter, input) then
         setAutoCounter(not CONFIG.AutoCounter)
         log(("[Gakuran AC] Auto Counter: %s"):format(CONFIG.AutoCounter and "ON" or "OFF"))
-    elseif keys.breaker and kc == keys.breaker then
+    elseif cvhubMatchesBind(keys.breaker, input) then
         setAPBreaker(not CONFIG.APBreaker)
         log(("[Gakuran AC] AP Breaker: %s"):format(CONFIG.APBreaker and "ON" or "OFF"))
-    elseif keys.dsync and kc == keys.dsync then
+    elseif cvhubMatchesBind(keys.dsync, input) then
         setDsync(not CONFIG.DSync)
         log(("[Gakuran AC] Dsync: %s"):format(CONFIG.DSync and "ON" or "OFF"))
-    elseif keys.all and kc == keys.all then
+    elseif cvhubMatchesBind(keys.all, input) then
         -- fallback caso o bind do CAS não esteja ativo; o debounce evita
         -- toggle duplicado quando o CAS e o InputBegan disparam juntos
         hideDevConsole()
@@ -2614,8 +3109,7 @@ track(UserInputService.InputBegan:Connect(function(input, processed)
 end))
 
 track(UserInputService.InputEnded:Connect(function(input)
-    local kc = input.KeyCode
-    if keys.parry and kc == keys.parry then
+    if cvhubMatchesBind(keys.parry, input) then
         handleParryKeyUp()
     end
 end))
@@ -3216,7 +3710,7 @@ local function addKeybindRow(text, slot)
 
     local function refresh()
         if capturingBind == slot then
-            btn.Text = "Aperte a tecla..."
+            btn.Text = "Aperte tecla/mouse"
             btn.TextSize = 10
             btn.BackgroundColor3 = THEME.accent
             btn.TextColor3 = THEME.onAccent
@@ -3457,6 +3951,11 @@ addToggle("Parar Crit (M2) dos inimigos", function()
 end, function(v)
     CONFIG.ParryCrit = v
 end)
+addToggle("Anti Bug M1", function()
+    return CONFIG.AntiBugM1
+end, function(v)
+    CONFIG.AntiBugM1 = v
+end)
 addSlider("Antecedência do Block (lead)", 0, 120, 1, 0, " ms",
     function() return CONFIG.ParryLeadMs end,
     function(v) CONFIG.ParryLeadMs = math.floor(v + 0.5) end)
@@ -3469,7 +3968,7 @@ addSlider("Alcance do parry", 5, 80, 1, 0, " studs",
 addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
     function() return CONFIG.ParryFOV end,
     function(v) CONFIG.ParryFOV = math.clamp(math.floor(v + 0.5), 30, 360) end)
-addInfo("Tecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 30)
+addInfo("Anti Bug M1: não ativa o Block quando o M1 vai errar (desvio lateral/evasiva com iframes).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
 -- ================= PÁGINA: AUTO COUNTER ============================
 currentPage = addPage("counter", "COUNTER")
@@ -3567,7 +4066,7 @@ end, setParryActivationMode)
 addKeybindRow("Tecla do Auto Counter", "counter")
 addKeybindRow("Tecla do AP Breaker", "breaker")
 addKeybindRow("Tecla do Dsync", "dsync")
-addInfo("Clique no botão da tecla e aperte a nova tecla (Esc cancela).\nToggle = aperta e alterna ON/OFF; Hold = só fica ON enquanto segura.\nRightShift mostra/oculta a UI • F6 liga/desliga tudo • F9 abre o console do Roblox.\nMobile: use a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) ou os toggles do menu.", 62)
+addInfo("Clique no botão da tecla e aperte a nova tecla ou botão do mouse (Esc cancela).\nToggle = aperta e alterna ON/OFF; Hold = só fica ON enquanto segura.\nRightShift mostra/oculta a UI • F6 liga/desliga tudo • F9 abre o console do Roblox.\nMobile: use a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) ou os toggles do menu.", 65)
 
 addSection("DSYNC")
 addToggle("Dsync (oponentes veem você parado/lagado)", function()
