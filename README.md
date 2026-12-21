@@ -1349,6 +1349,12 @@ local CONFIG = {
     HeavyPullStuds = 3,        -- distância máx. (studs) que avança/puxa até o oponente
     HeavySidePct = 75,         -- % do windup do R que o personagem fica virado de lado/costas antes de puxar
 
+    -- ----- VIRADA DO R: VARIÁVEIS PRINCIPAIS (spec) -----
+    TURN_SPEED = 360,          -- velocidade máx. do giro em graus/s (aplicada por frame com dt; nunca instantâneo)
+    SIDE_ANGLE = 75,           -- graus para o lado do inimigo no aperto do R
+    HIT_DELAY = 0.45,          -- segundos até o hit (usado quando o hit previsto do jogo não é conhecido)
+    RETURN_EARLY = 0.15,       -- segundos antes do hit para começar a voltar pro inimigo
+
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
 
@@ -1357,7 +1363,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 7,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 8,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1537,7 +1543,17 @@ do
         CONFIG.AutoFaceR = true
         CONFIG.HeavySidePct = 75
     end
-    CONFIG.AutoFaceCfgV = 7
+    if faceCfgV < 8 then
+        CONFIG.AutoFaceR = true
+        CONFIG.TURN_SPEED = 360
+        CONFIG.SIDE_ANGLE = 75
+        CONFIG.HIT_DELAY = 0.45
+        CONFIG.RETURN_EARLY = 0.15
+        CONFIG.HeavyTurnSide = "dir"
+        CONFIG.AutoFaceRange = 16
+        CONFIG.HeavyPullStuds = 3
+    end
+    CONFIG.AutoFaceCfgV = 8
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3825,199 +3841,77 @@ local function driveStep()
                 d.enemyYaw = d.enemyYaw + wrapAngleRad(enemyRaw - d.enemyYaw)
             end
             local enemyYaw = d.enemyYaw
-            local offset = getHeavyTurnOffset()
-            local delay = math.clamp((tonumber(CONFIG.HeavyPullDelayMs) or 120) / 1000, 0, 0.5)
-            local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 800) / 1000, 0.03, 3.0)
-            local spinGoal = enemyYaw + offset
-            if math.abs(offset) < 1e-4 then
-                d.spinDone = true
-                if d.spinDoneAt == 0 then
-                    d.spinDoneAt = d.pressAt
-                end
+            -- ===== Virada do R (TURN_SPEED / SIDE_ANGLE / HIT_DELAY /
+            -- RETURN_EARLY). Giro sempre limitado por TURN_SPEED (graus/s)
+            -- aplicado com dt a cada frame - nunca seta o ângulo na hora.
+            local sideDeg = math.clamp(tonumber(CONFIG.SIDE_ANGLE) or tonumber(CONFIG.HeavyTurnDeg) or 75, 0, 180)
+            local sideSign = (tostring(CONFIG.HeavyTurnSide or "dir") == "esq") and 1 or -1
+            local sideOffset = math.rad(sideDeg) * sideSign
+            local turnSpeed = tonumber(CONFIG.TURN_SPEED) or 360
+            if turnSpeed <= 0 then
+                turnSpeed = 360
             end
-            if not d.spinDone and not d.settling and math.abs(spinGoal - d.yaw) < 0.01 then
-                d.spinDone = true
-                d.spinDoneAt = now
-            end
-            local smooth = getAutoFaceSmoothSec()
-            local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
+            local maxStep = math.rad(turnSpeed) * dt
 
-            -- O puxão termina `lead` antes do 1º hit (mira já no oponente para
-            -- pegar os 2 hits). O personagem fica virado de lado/costas por
-            -- "Tempo virado de lado (% do windup)" do windup; o puxão ocupa
-            -- o resto (limitado também por HeavyPullMs).
-            local pullStart, pullEnd, pullDurCur
-            if firstHit then
-                local lead = 0.03
-                local endAt = firstHit - lead
-                if endAt < d.pressAt + 0.06 then
-                    endAt = d.pressAt + 0.06
-                end
-                local avail = math.max(0.05, endAt - d.pressAt)
-                local holdPct = math.clamp((tonumber(CONFIG.HeavySidePct) or 75) / 100, 0.40, 0.92)
-                local holdWindow = avail * holdPct
-                -- Prazo para o giro inicial terminar: quanto antes ele chega
-                -- no ângulo, mais tempo fica virado de lado/costas.
-                d.spinDeadline = d.pressAt + holdWindow - 0.02
-                pullDurCur = math.min(pullMs, math.max(0.06, avail - holdWindow))
-                pullEnd = endAt
-                pullStart = pullEnd - pullDurCur
-                if d.stopAt < firstHit + 0.6 then
-                    d.stopAt = firstHit + 0.6
-                end
+            local hitDelay = math.clamp(tonumber(CONFIG.HIT_DELAY) or 0.45, 0.05, 3.0)
+            local returnEarly = math.clamp(tonumber(CONFIG.RETURN_EARLY) or 0.15, 0, 3.0)
+            if returnEarly >= hitDelay then
+                returnEarly = math.max(0, hitDelay - 0.02)
+            end
+            -- Prazo do hit: usa o hit previsto do jogo quando disponível;
+            -- senão HIT_DELAY depois do aperto do R.
+            local deadline = firstHit or (d.pressAt + hitDelay)
+            local returnAt = deadline - returnEarly
+
+            local goal
+            if now < returnAt then
+                -- Fase 1: vira para o lado do inimigo (SIDE_ANGLE) e segura.
+                goal = enemyYaw + sideOffset
             else
-                d.spinDeadline = nil
-                pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
-                if d.spinDone and pullStart < d.spinDoneAt then
-                    pullStart = d.spinDoneAt + delay
-                end
-                pullDurCur = pullMs
-                pullEnd = pullStart + pullDurCur
+                -- Fase 2: volta a encarar o inimigo (ângulo recalculado todo
+                -- frame) até o hit.
+                goal = enemyYaw
             end
 
-            local pullingNow = (now >= pullStart and now < pullEnd)
-            if pullingNow then
-                d.spinDone = true
-                d.settling = false
-                if d.spinDoneAt == 0 then
-                    d.spinDoneAt = now
-                end
-                if not d.pullFromYaw then
-                    d.pullFromYaw = d.yaw
-                end
-            else
-                d.pullFromYaw = nil
-            end
-
-            if pullingNow then
-                -- Puxão humanizado: ease-in-out suave (60% linear + 40%
-                -- smoothstep) no giro e no avanço, sem pico de velocidade.
-                local p = math.clamp((now - pullStart) / pullDurCur, 0, 1)
-                local ss = p * p * (3 - 2 * p)
-                local e = 0.6 * p + 0.4 * ss
-                local fromYaw = d.pullFromYaw or (enemyYaw + offset)
-                d.yaw = enemyYaw + (fromYaw - enemyYaw) * (1 - e)
+            local diff = wrapAngleRad(goal - d.yaw)
+            local step = math.clamp(diff, -maxStep, maxStep)
+            if math.abs(step) > 1e-4 then
+                d.yaw = d.yaw + step
                 d.rotated = true
+            end
+
+            -- Avanço (studs) durante a volta, terminando antes do hit.
+            if now >= returnAt and now <= deadline + 0.05 and returnEarly > 0.01 then
+                local p = math.clamp((now - returnAt) / returnEarly, 0, 1)
                 local pullStuds = getHeavyPullStuds()
                 if pullStuds > 0 and d.pullLeft > 0 then
                     local remain = (dist or 0) - 2.0
                     if remain > 0.05 then
                         local velFactor = 0.6 + 0.4 * (6 * p * (1 - p))
-                        local stepLen = math.min(d.pullLeft, (pullStuds / pullDurCur) * dt * velFactor, remain)
+                        local stepLen = math.min(d.pullLeft, (pullStuds / returnEarly) * dt * velFactor, remain)
                         if stepLen > 1e-4 then
                             newPos = pos + toFlat * stepLen
                             d.pullLeft = d.pullLeft - stepLen
                             if not d.pulled then
                                 d.pulled = true
-                                setStatus(string.format("Auto R (antes do hit): puxando para %s (%.1f studs em %dms)",
-                                    target.Name, pullStuds, math.floor(pullDurCur * 1000 + 0.5)))
+                                setStatus(string.format("Auto R: voltando para %s (%.1f studs em %dms)",
+                                    target.Name, pullStuds, math.floor(returnEarly * 1000 + 0.5)))
                             end
                         end
-                    end
-                end
-            elseif now < pullStart then
-                if not d.spinDone then
-                    if d.settling then
-                        local p = math.clamp((now - d.settleStart) / math.max(d.settleDur, 0.01), 0, 1)
-                        local e = p * p * (3 - 2 * p)
-                        d.yaw = d.settleFrom + (d.settleTo - d.settleFrom) * e
-                        d.rotated = true
-                        if p >= 1 then
-                            d.yaw = spinGoal
-                            d.settling = false
-                            d.spinDone = true
-                            d.spinDoneAt = now
-                            if firstHit then
-                                setStatus(string.format(
-                                    "Auto R: giro de %.0f° completo; segurando virado até o hit para puxar para %s",
-                                    math.deg(math.abs(offset)), target.Name))
-                            else
-                                setStatus(string.format(
-                                    "Auto R: giro de %.0f° completo; puxando para %s em %dms",
-                                    math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
-                            end
-                        end
-                    elseif smooth <= 0.001 or not maxRate or now < d.spinStartAt then
-                        -- 0 ms = instantâneo; antes do tempinho de reação
-                        -- humana (35-70ms) o personagem ainda não girou.
-                        if (smooth <= 0.001 or not maxRate) and now >= d.spinStartAt then
-                            local dirSign = (offset >= 0) and 1 or -1
-                            d.yaw = spinGoal + dirSign * d.overshootAmt
-                            d.rotated = true
-                            d.settling = true
-                            d.settleFrom = d.yaw
-                            d.settleTo = spinGoal
-                            d.settleStart = now
-                            d.settleDur = 0.09
-                        end
-                    else
-                        local diffSpin = spinGoal - d.yaw
-                        local absRem = math.abs(diffSpin)
-                        local elapsed = now - d.spinStartAt
-                        -- Acelera no começo e desacelera no fim (curva humana).
-                        local accel = math.clamp(0.22 + 0.78 * (elapsed / 0.10), 0.22, 1)
-                        local decel = math.clamp(0.30 + 0.70 * (absRem / 0.45), 0.30, 1)
-                        local rate = maxRate * d.speedVar * accel * decel
-                        if d.spinDeadline then
-                            -- Se a velocidade configurada não terminar o giro
-                            -- dentro da janela "virado de lado", acelera só o
-                            -- necessário para chegar no ângulo e segurar nele.
-                            local timeLeft = d.spinDeadline - now
-                            if timeLeft < 0.02 then
-                                timeLeft = 0.02
-                            end
-                            local needed = absRem / (timeLeft * math.max(d.speedVar, 0.5))
-                            if needed > rate then
-                                rate = needed
-                            end
-                        end
-                        local maxStep = rate * dt
-                        if absRem <= maxStep + 0.004 then
-                            -- Encostou no ângulo: pequeno overshoot e acomoda
-                            -- de volta (como um giro humano real).
-                            local dirSign = (diffSpin >= 0) and 1 or -1
-                            d.yaw = spinGoal + dirSign * d.overshootAmt
-                            d.rotated = true
-                            d.settling = true
-                            d.settleFrom = d.yaw
-                            d.settleTo = spinGoal
-                            d.settleStart = now
-                            d.settleDur = 0.09 + math.random() * 0.05
-                        else
-                            local step = math.clamp(diffSpin, -maxStep, maxStep)
-                            if math.abs(step) > 1e-4 then
-                                d.yaw = d.yaw + step
-                                d.rotated = true
-                            end
-                        end
-                    end
-                else
-                    -- Segurando virado de lado/de costas até o hit: leve
-                    -- balanço de respiração para não parecer robô.
-                    d.yaw = spinGoal + math.sin(now * 2.4) * 0.006
-                end
-            else
-                -- Depois do puxão: encara o inimigo com aproximação suave.
-                local diffEnd = enemyYaw - d.yaw
-                if math.abs(diffEnd) < 0.01 then
-                    d.yaw = enemyYaw
-                elseif smooth <= 0.001 or not maxRate then
-                    d.yaw = enemyYaw
-                    d.rotated = true
-                else
-                    local stepEnd = math.clamp(diffEnd, -maxRate * dt, maxRate * dt)
-                    if math.abs(stepEnd) > 1e-4 then
-                        d.yaw = d.yaw + stepEnd
-                        d.rotated = true
                     end
                 end
             end
-            if smooth > 0.001 and maxRate and maxRate > 0 then
-                local need = (math.abs(enemyYaw - d.yaw) + ((not d.spinDone) and math.abs(offset) or 0)) / maxRate
-                local extra = math.max(0, pullEnd - now)
-                if d.stopAt < now + need + extra + d.settleDur + 0.6 then
-                    d.stopAt = now + need + extra + d.settleDur + 0.6
-                end
+
+            -- Mantém o drive vivo até o hit (e um pouco depois, para os
+            -- eventos de hit que chegarem).
+            local turnRate = math.max(maxStep / math.max(dt, 0.001), 0.01)
+            local need = math.abs(diff) / turnRate
+            local keepUntil = math.max(deadline + 0.35, now + need + 0.25)
+            if firstHit then
+                keepUntil = math.max(keepUntil, firstHit + 0.35)
+            end
+            if d.stopAt < keepUntil then
+                d.stopAt = keepUntil
             end
         end
     end
@@ -7232,12 +7126,9 @@ end, setAutoFaceR)
 addSlider("Alcance do alvo (virada no R)", 4, 40, 1, 0, " studs",
     function() return CONFIG.AutoFaceRange end,
     function(v) CONFIG.AutoFaceRange = math.clamp(math.floor(v + 0.5), 4, 40) end)
-addSlider("Graus da virada no aperto do R", 0, 720, 5, 0, "°",
-    function() return CONFIG.HeavyTurnDeg end,
-    function(v) CONFIG.HeavyTurnDeg = math.clamp(math.floor(v + 0.5), 0, 720) end)
-addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 2000, 25, 0, " ms",
-    function() return CONFIG.AutoFaceSmoothMs end,
-    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 2000) end)
+addSlider("Graus para o lado (SIDE_ANGLE)", 0, 180, 5, 0, "°",
+    function() return CONFIG.SIDE_ANGLE end,
+    function(v) CONFIG.SIDE_ANGLE = math.clamp(math.floor(v + 0.5), 0, 180) end)
 addSegmented("Lado da virada", {
     { label = "Esq", value = "esq" },
     { label = "Dir", value = "dir" },
@@ -7246,15 +7137,15 @@ addSegmented("Lado da virada", {
 end, function(v)
     CONFIG.HeavyTurnSide = v
 end)
-addSlider("Atraso para puxar de volta (ms)", 0, 500, 5, 0, " ms",
-    function() return CONFIG.HeavyPullDelayMs end,
-    function(v) CONFIG.HeavyPullDelayMs = math.clamp(math.floor(v + 0.5), 0, 500) end)
-addSlider("Tempo do puxão de volta (ms)", 30, 3000, 10, 0, " ms",
-    function() return CONFIG.HeavyPullMs end,
-    function(v) CONFIG.HeavyPullMs = math.clamp(math.floor(v + 0.5), 30, 3000) end)
-addSlider("Tempo virado de lado (% do windup)", 40, 90, 1, 0, "%",
-    function() return CONFIG.HeavySidePct end,
-    function(v) CONFIG.HeavySidePct = math.clamp(math.floor(v + 0.5), 40, 90) end)
+addSlider("Velocidade do giro (TURN_SPEED, graus/s)", 30, 1440, 10, 0, " °/s",
+    function() return CONFIG.TURN_SPEED end,
+    function(v) CONFIG.TURN_SPEED = math.clamp(math.floor(v + 0.5), 30, 1440) end)
+addSlider("Tempo até o hit (HIT_DELAY, ms)", 100, 3000, 10, 0, " ms",
+    function() return math.floor((tonumber(CONFIG.HIT_DELAY) or 0.45) * 1000 + 0.5) end,
+    function(v) CONFIG.HIT_DELAY = math.clamp(math.floor(v + 0.5), 100, 3000) / 1000 end)
+addSlider("Voltar antes do hit (RETURN_EARLY, ms)", 0, 1500, 10, 0, " ms",
+    function() return math.floor((tonumber(CONFIG.RETURN_EARLY) or 0.15) * 1000 + 0.5) end,
+    function(v) CONFIG.RETURN_EARLY = math.clamp(math.floor(v + 0.5), 0, 1500) / 1000 end)
 addSlider("Força do puxão (studs)", 0, 12, 1, 0, " studs",
     function() return CONFIG.HeavyPullStuds end,
     function(v) CONFIG.HeavyPullStuds = math.clamp(math.floor(v + 0.5), 0, 12) end)
