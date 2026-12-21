@@ -3380,6 +3380,8 @@ local drive = {
     prevAutoRotate = nil,
     rotated = false,
     enemyYaw = nil,
+    spinDone = false,
+    spinDoneAt = 0,
 }
 local ownSwing = {
     active = false,
@@ -3600,6 +3602,8 @@ local function stopDrive(restore)
     d.prevAutoRotate = nil
     d.rotated = false
     d.enemyYaw = nil
+    d.spinDone = false
+    d.spinDoneAt = 0
 end
 
 -- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
@@ -3716,22 +3720,39 @@ local function driveStep()
             local offset = getHeavyTurnOffset()
             local delay = math.clamp((tonumber(CONFIG.HeavyPullDelayMs) or 120) / 1000, 0, 0.5)
             local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 160) / 1000, 0.03, 0.6)
-            local pullStart = d.pressAt + delay
-            if firstHit and pullStart + pullMs > firstHit - 0.02 then
-                pullStart = math.max(d.pressAt, firstHit - pullMs - 0.02)
+            local spinGoal = enemyYaw + offset
+            if math.abs(offset) < 1e-4 then
+                d.spinDone = true
+                if d.spinDoneAt == 0 then
+                    d.spinDoneAt = d.pressAt
+                end
             end
+            if not d.spinDone and math.abs(spinGoal - d.yaw) < 0.01 then
+                d.spinDone = true
+                d.spinDoneAt = now
+            end
+            local smooth = getAutoFaceSmoothSec()
+            local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
+
+            -- O puxão só começa depois que o giro configurado termina
+            -- (spinDone) + o atraso configurado; nunca no meio do giro.
+            local pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
             local pullEnd = pullStart + pullMs
-            if d.stopAt < pullEnd + 0.25 then
-                d.stopAt = pullEnd + 0.25
-            end
 
             local goal
-            if now < pullStart then
-                goal = enemyYaw + offset
+            local pullingNow = false
+            if not d.spinDone or now < pullStart then
+                goal = spinGoal
             elseif now < pullEnd then
+                pullingNow = true
                 local p = math.clamp((now - pullStart) / pullMs, 0, 1)
                 local e = p * p * (3 - 2 * p)
                 goal = enemyYaw + offset * (1 - e)
+            else
+                goal = enemyYaw
+            end
+
+            if pullingNow then
                 local pullStuds = getHeavyPullStuds()
                 if pullStuds > 0 and d.pullLeft > 0 then
                     local remain = (dist or 0) - 2.0
@@ -3748,34 +3769,44 @@ local function driveStep()
                         end
                     end
                 end
-            else
-                goal = enemyYaw
             end
+
             -- Rotação suave: AutoFaceSmoothMs = tempo para girar 90°.
             -- O diff NÃO usa wrap: com HeavyTurnDeg > 180 o alvo fica a mais
             -- de 2π e o personagem dá a volta completa configurada (> 360°).
-            local smooth = getAutoFaceSmoothSec()
             local diff = goal - d.yaw
-            if smooth <= 0.001 then
+            if smooth <= 0.001 or not maxRate then
                 if math.abs(diff) > 1e-4 then
                     d.yaw = goal
                     d.rotated = true
                 end
             else
-                local maxRate = math.rad(90) / smooth
                 local maxStep = maxRate * dt
                 local step = math.clamp(diff, -maxStep, maxStep)
                 if math.abs(step) > 1e-4 then
                     d.yaw = d.yaw + step
                     d.rotated = true
                 end
-                -- Mantém o drive vivo até terminar o giro configurado
-                -- (giros grandes/velocidades lentas podem passar do hit).
-                if maxRate > 0 then
-                    local need = math.abs(goal - d.yaw) / maxRate
-                    if d.stopAt < now + need + 0.35 then
-                        d.stopAt = now + need + 0.35
-                    end
+                -- Marca o giro inicial como concluído ao encostar no alvo.
+                if not d.spinDone and math.abs(spinGoal - d.yaw) <= maxStep + 0.003 then
+                    d.yaw = spinGoal
+                    d.spinDone = true
+                    d.spinDoneAt = now
+                    setStatus(string.format(
+                        "Auto R: giro de %.0f° completo; puxando para %s em %dms",
+                        math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
+                end
+            end
+            if smooth > 0.001 and maxRate and maxRate > 0 then
+                local need = math.abs(goal - d.yaw) / maxRate
+                local extra = 0
+                if d.spinDone then
+                    extra = math.max(0, pullEnd - now)
+                else
+                    extra = delay + pullMs
+                end
+                if d.stopAt < now + need + extra + 0.4 then
+                    d.stopAt = now + need + extra + 0.4
                 end
             end
         end
@@ -3821,6 +3852,8 @@ local function startDrive(char, pressAt, source)
     d.pressYaw = nil
     d.rotated = false
     d.enemyYaw = nil
+    d.spinDone = false
+    d.spinDoneAt = 0
     d.yaw = lookYaw(hrp.CFrame.LookVector)
     local hum = char:FindFirstChildOfClass("Humanoid")
     d.hum = hum
