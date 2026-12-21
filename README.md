@@ -17,8 +17,9 @@
                      o R, gira a câmera até o ângulo configurado (30° a
                      360°) e volta, com velocidade de ida e de volta
                      ajustáveis (aba COUNTER > Câmera no Counter).
-   * VIRADA NO R / M2 / HEAVY (opcional, aba COUNTER) -> a cada R manual
-                     (tecla, gamepad ou touch; o R do Auto Counter não usa),
+   * VIRADA NO R / M2 / HEAVY (opcional, aba COUNTER) -> usada em todo
+                     R/M2/Heavy enquanto ativa: manual (tecla, gamepad ou
+                     botão touch) e o R do Auto Counter. A cada R,
                      vira o personagem pelos graus configurados (HeavyTurnDeg:
                      0 = encara o inimigo, 90 = de lado, 180 = de costas) para
                      o lado escolhido (HeavyTurnSide) e, depois do atraso
@@ -2993,10 +2994,7 @@ local function tryFireCounter()
     if CONFIG.CounterCamSpin then
         counterHitAt = estimateCounterHitAt(char, pressAt)
     end
-    state.counterPressing = true
-    state.counterPressAt = os.clock()
     local how = fireCounterInput()
-    state.counterPressing = false
     if not how then
         stopCounterCamSpin()
         log("Counter falhou: não conseguiu enviar a tecla nem chamar o módulo M2")
@@ -3742,11 +3740,6 @@ local function beginPressAim(char, source)
     if not CONFIG.AutoFaceR or not char then
         return nil
     end
-    if state.counterPressing
-        or (tonumber(state.counterPressAt) and (os.clock() - state.counterPressAt) < 0.2) then
-        -- R disparado pelo Auto Counter: a virada é só para o R manual.
-        return nil
-    end
     local now = os.clock()
     local d = drive
     if d.active and d.char == char and (now - d.pressAt) <= PRESS_DEDUPE_SEC then
@@ -4076,10 +4069,6 @@ local function ensureCharWatcher()
                 return
             end
             local now = os.clock()
-            if state.counterPressing
-                or (tonumber(state.counterPressAt) and (now - state.counterPressAt) < 0.2) then
-                return
-            end
             local d = drive
             if d.active and d.char == char and (now - d.pressAt) < 1.0 then
                 return
@@ -6175,7 +6164,7 @@ if addRefresh then
         autoFace.uiStatus.Text = autoFace.getStatus()
     end)
 end
-addInfo("Funciona sempre que VOCÊ aperta R/M2/Heavy (tecla, gamepad ou botão touch), independente do Auto Counter (o R do Auto Counter não usa a virada). No aperto, o personagem vira pelos graus configurados (0 = encara o inimigo, 90 = de lado, 180 = de costas) para o lado escolhido. Depois do atraso configurado, ele puxa de volta para o oponente: gira até encarar o inimigo e avança na direção dele (força em studs) durante o tempo do puxão, terminando antes do hit. Só considera alvos vivos dentro do alcance (jogadores e NPCs/bonecos); não mexe na câmera nem em outras teclas.", 84)
+addInfo("Funciona em TODO R/M2/Heavy enquanto ligada: manual (tecla, gamepad ou botão touch) e o R do Auto Counter. No aperto, o personagem vira pelos graus configurados (0 = encara o inimigo, 90 = de lado, 180 = de costas) para o lado escolhido. Depois do atraso configurado, ele puxa de volta para o oponente: gira até encarar o inimigo e avança na direção dele (força em studs) durante o tempo do puxão, terminando antes do hit. Só considera alvos vivos dentro do alcance (jogadores e NPCs/bonecos); não mexe na câmera nem em outras teclas.", 84)
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
