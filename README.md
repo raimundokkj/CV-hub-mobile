@@ -3359,6 +3359,8 @@ local drive = {
     pulled = false,
     stopAt = 0,
     lastStepAt = 0,
+    hum = nil,
+    prevAutoRotate = nil,
 }
 local ownSwing = {
     active = false,
@@ -3551,6 +3553,13 @@ local function stopDrive(restore)
     d.token = d.token + 1
     unbindDriveStep()
     local char = d.char
+    if char and d.hum and d.prevAutoRotate ~= nil then
+        pcall(function()
+            if d.hum.Parent and d.hum.AutoRotate == false then
+                d.hum.AutoRotate = d.prevAutoRotate
+            end
+        end)
+    end
     if restore and char and d.prevRot and d.pressYaw then
         local hrp = getHRP(char)
         if hrp then
@@ -3568,6 +3577,8 @@ local function stopDrive(restore)
     d.prevBusy = nil
     d.pressYaw = nil
     d.hitTimes = {}
+    d.hum = nil
+    d.prevAutoRotate = nil
 end
 
 -- Gira na hora (usado no instante do R, antes do original rodar, para o
@@ -3713,6 +3724,20 @@ local function driveStep()
     end
 
     hrp.CFrame = CFrame.new(newPos) * CFrame.Angles(0, d.yaw, 0)
+    -- Sem shift lock o Humanoid.AutoRotate fica ligado e o physics do
+    -- personagem gira de volta para a direção de movimento depois do nosso
+    -- RenderStep. Seguramos o AutoRotate em false só durante o R (restaurado
+    -- em stopDrive) e zeramos a velocidade angular residual.
+    if d.hum then
+        pcall(function()
+            if d.hum.Parent and d.hum.AutoRotate == true then
+                d.hum.AutoRotate = false
+            end
+        end)
+    end
+    pcall(function()
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
 end
 
 local function startDrive(char, pressAt, source)
@@ -3737,6 +3762,15 @@ local function startDrive(char, pressAt, source)
     d.prevBusy = char:GetAttribute("CritBusyUntil")
     d.pressYaw = nil
     d.yaw = lookYaw(hrp.CFrame.LookVector)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    d.hum = hum
+    d.prevAutoRotate = nil
+    if hum then
+        d.prevAutoRotate = hum.AutoRotate
+        pcall(function()
+            hum.AutoRotate = false
+        end)
+    end
     d.hitTimes = {}
     d.confirmed = false
     d.pulled = false
