@@ -3382,6 +3382,7 @@ local drive = {
     enemyYaw = nil,
     spinDone = false,
     spinDoneAt = 0,
+    spinDeadline = nil,
 }
 local ownSwing = {
     active = false,
@@ -3604,6 +3605,7 @@ local function stopDrive(restore)
     d.enemyYaw = nil
     d.spinDone = false
     d.spinDoneAt = 0
+    d.spinDeadline = nil
 end
 
 -- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
@@ -3735,16 +3737,29 @@ local function driveStep()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
 
             -- O puxão é sincronizado com o hit previsto do R: termina no
-            -- instante do hit (pullStart = firstHit - pullMs). O personagem
-            -- fica virado de lado/de costas (ângulo configurado) durante o
-            -- windup e só puxa para o oponente na hora do hit. Se o R ainda
-            -- não confirmou os hits, usa spinDoneAt + atraso como reserva.
+            -- instante do hit. O personagem fica virado de lado/de costas
+            -- (ângulo configurado) durante o windup e só puxa para o oponente
+            -- na hora do hit. Se o R ainda não confirmou os hits, usa
+            -- spinDoneAt + atraso como reserva.
             local pullStart
+            local holdSec = 0.12
             if firstHit then
-                local spinAt = d.spinDone and d.spinDoneAt or math.huge
-                pullStart = math.max(spinAt, firstHit - pullMs)
+                local baseStart = firstHit - pullMs
+                pullStart = baseStart
+                if not d.spinDone then
+                    -- Prazo para o giro inicial terminar com um respiro antes
+                    -- do puxão (mesmo se os ms configurados forem lentos).
+                    local spinDeadline = baseStart - holdSec
+                    if spinDeadline < d.pressAt + 0.03 then
+                        spinDeadline = d.pressAt + 0.03
+                    end
+                    d.spinDeadline = spinDeadline
+                end
             else
                 pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
+            end
+            if d.spinDone then
+                pullStart = math.max(d.spinDoneAt, pullStart)
             end
             local pullEnd = pullStart + pullMs
 
@@ -3789,8 +3804,27 @@ local function driveStep()
                     d.yaw = goal
                     d.rotated = true
                 end
+                if not d.spinDone and math.abs(spinGoal - d.yaw) < 0.01 then
+                    d.spinDone = true
+                    d.spinDoneAt = now
+                end
             else
-                local maxStep = maxRate * dt
+                local rate = maxRate
+                if not d.spinDone and firstHit and d.spinDeadline then
+                    -- Garante que o giro termina antes do puxão: se os ms
+                    -- configurados não couberem no windup, acelera só o
+                    -- necessário para terminar no prazo (e ficar virado de
+                    -- lado/de costas até o hit).
+                    local timeLeft = d.spinDeadline - now
+                    if timeLeft < 0.02 then
+                        timeLeft = 0.02
+                    end
+                    local needed = math.abs(diff) / timeLeft
+                    if needed > rate then
+                        rate = needed
+                    end
+                end
+                local maxStep = rate * dt
                 local step = math.clamp(diff, -maxStep, maxStep)
                 if math.abs(step) > 1e-4 then
                     d.yaw = d.yaw + step
@@ -3815,7 +3849,7 @@ local function driveStep()
             if smooth > 0.001 and maxRate and maxRate > 0 then
                 local need = math.abs(goal - d.yaw) / maxRate
                 local extra = 0
-                if d.spinDone then
+                if d.spinDone or firstHit then
                     extra = math.max(0, pullEnd - now)
                 else
                     extra = delay + pullMs
@@ -3869,6 +3903,7 @@ local function startDrive(char, pressAt, source)
     d.enemyYaw = nil
     d.spinDone = false
     d.spinDoneAt = 0
+    d.spinDeadline = nil
     d.yaw = lookYaw(hrp.CFrame.LookVector)
     local hum = char:FindFirstChildOfClass("Humanoid")
     d.hum = hum
