@@ -2083,6 +2083,7 @@ state.parryLook = (function()
         untilAt = 0,
         hum = nil,
         prevAutoRotate = nil,
+        camRot = nil,
     }
 
     local function wrap(a)
@@ -2104,6 +2105,7 @@ state.parryLook = (function()
         s.target = nil
         s.hum = nil
         s.prevAutoRotate = nil
+        s.camRot = nil
         pcall(function()
             RunService:UnbindFromRenderStep(BIND)
         end)
@@ -2154,6 +2156,16 @@ state.parryLook = (function()
         pcall(function()
             hrp.AssemblyAngularVelocity = Vector3.zero
         end)
+        -- Garantia extra: a câmera fica travada na orientação de antes do
+        -- giro (só a posição segue o jogo). Assim nem shift lock/first person
+        -- ou qualquer script do jogo puxa a câmera junto com o personagem.
+        local cam = Workspace.CurrentCamera
+        if cam then
+            if not s.camRot then
+                s.camRot = cam.CFrame - cam.CFrame.Position
+            end
+            cam.CFrame = CFrame.new(cam.CFrame.Position) * s.camRot
+        end
     end
 
     local function start(target)
@@ -2174,6 +2186,7 @@ state.parryLook = (function()
         s.untilAt = os.clock() + 0.8
         s.hum = hum
         s.prevAutoRotate = nil
+        s.camRot = nil
         if hum then
             s.prevAutoRotate = hum.AutoRotate
             pcall(function()
