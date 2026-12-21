@@ -2526,7 +2526,7 @@ local function pressBlock(kind, releaseAt, attacker)
         return false
     end
     if attacker then
-        pcall(state.parryLook.start, attacker)
+        pcall(state.parryLook.stop)
     end
     -- Mantem o mesmo "credito" de input que o CombatInputReplication do jogo grava.
     local credit = rawget(_G, "__GakuranAcCombatInputCreditAt")
@@ -4775,6 +4775,14 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     end
     state.lastM1Broadcast[charModel] = os.clock()
     local dist = getDistance(charModel, lc)
+    -- Look Speed: só gira o personagem quando o cara está FORA do alcance
+    -- do Auto Parry (ParryRange) e dentro do alcance de foco/tracking.
+    if dist and (tonumber(CONFIG.ParryLookSpeed) or 0) > 0 and CONFIG.AutoParry then
+        local lookOut = math.max(CONFIG.ParryRange * 2, 60)
+        if dist > CONFIG.ParryRange and dist <= lookOut and state.focusCtl.allows(charModel) then
+            pcall(state.parryLook.start, charModel)
+        end
+    end
     if not dist or dist > CONFIG.ParryRange then
         return
     end
@@ -4817,6 +4825,15 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     local dist = getDistance(model, lc)
     if not dist then
         return
+    end
+
+    -- Look Speed: só gira o personagem quando o cara está FORA do alcance
+    -- do Auto Parry (ParryRange).
+    if (tonumber(CONFIG.ParryLookSpeed) or 0) > 0 and dist > CONFIG.ParryRange then
+        local lookOut = math.max(CONFIG.ParryRange * 2, 60)
+        if dist <= lookOut and state.focusCtl.allows(model) then
+            pcall(state.parryLook.start, model)
+        end
     end
 
     state.lastCritBroadcast[model] = os.clock()
