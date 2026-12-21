@@ -1339,7 +1339,7 @@ local CONFIG = {
     -- ----- VIRADA NO R / M2 / HEAVY (manual, independente do Auto Counter) -----
     AutoFaceR = true,          -- liga/desliga: virada automática em todo R/M2/Heavy (tecla, gamepad, touch)
     AutoFaceRange = 16,        -- distância máx. (studs) para escolher o inimigo válido mais próximo
-    AutoFaceSmoothMs = 90,     -- mantido por compatibilidade (não usado no giro do R)
+    AutoFaceSmoothMs = 250,    -- velocidade da virada: ms para girar 90° (0 = instantânea; quanto maior, mais suave)
     HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 = encara o inimigo, 90 = de lado, 180 = de costas)
     HeavyTurnSide = "dir",     -- "esq" ou "dir": para que lado vira no aperto
     HeavyPullDelayMs = 120,    -- atraso (ms) depois do R para começar a puxar de volta para o oponente
@@ -1354,7 +1354,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 2,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 3,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1489,9 +1489,19 @@ cfgLoad()
 -- automática do R, e isso ficava salvo no CVHub_config.lua (AutoFaceR=false),
 -- deixando a virada muda mesmo com o código novo. Se o config salvo é de
 -- antes desta versão, religa a virada uma única vez (dá para desligar depois).
-if tonumber(CONFIG.AutoFaceCfgV) ~= 2 then
-    CONFIG.AutoFaceR = true
-    CONFIG.AutoFaceCfgV = 2
+do
+    local faceCfgV = tonumber(CONFIG.AutoFaceCfgV) or 0
+    if faceCfgV < 2 then
+        CONFIG.AutoFaceR = true
+    end
+    if faceCfgV < 3 then
+        CONFIG.AutoFaceR = true
+        local smoothSaved = tonumber(CONFIG.AutoFaceSmoothMs) or 0
+        if smoothSaved < 250 then
+            CONFIG.AutoFaceSmoothMs = 250
+        end
+    end
+    CONFIG.AutoFaceCfgV = 3
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3361,6 +3371,7 @@ local drive = {
     lastStepAt = 0,
     hum = nil,
     prevAutoRotate = nil,
+    rotated = false,
 }
 local ownSwing = {
     active = false,
@@ -3518,7 +3529,7 @@ local function getAutoFaceRange()
 end
 
 local function getAutoFaceSmoothSec()
-    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 90) / 1000, 0, 0.3)
+    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 250) / 1000, 0, 2)
 end
 
 local function getHeavyTurnOffset()
@@ -3560,13 +3571,13 @@ local function stopDrive(restore)
             end
         end)
     end
-    if restore and char and d.prevRot and d.pressYaw then
+    if restore and char and d.prevRot and d.rotated then
         local hrp = getHRP(char)
         if hrp then
             local cur = flatUnit(hrp.CFrame.LookVector)
             if cur then
-                local pressLook = Vector3.new(-math.sin(d.pressYaw), 0, -math.cos(d.pressYaw))
-                if cur:Dot(pressLook) >= 0.9 then
+                local ourLook = Vector3.new(-math.sin(d.yaw), 0, -math.cos(d.yaw))
+                if cur:Dot(ourLook) >= 0.85 then
                     hrp.CFrame = CFrame.new(hrp.Position) * d.prevRot
                 end
             end
@@ -3579,11 +3590,12 @@ local function stopDrive(restore)
     d.hitTimes = {}
     d.hum = nil
     d.prevAutoRotate = nil
+    d.rotated = false
 end
 
--- Gira na hora (usado no instante do R, antes do original rodar, para o
--- ApplyM2StepForward/startCrit já usarem a direção certa): vira pelos graus
--- configurados (HeavyTurnDeg) para o lado configurado (HeavyTurnSide).
+-- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
+-- é feita pelo driveStep, suavemente, na velocidade configurada
+-- (AutoFaceSmoothMs = ms para girar 90°).
 local function aimAtNearestNow(char, reason)
     if not CONFIG.AutoFaceR or not char then
         return false
@@ -3626,11 +3638,12 @@ local function aimAtNearestNow(char, reason)
             tostring(reason or "R"), target.Name, deg, kind))
         return true
     end
-    rotateHRPYaw(hrp, delta)
-    setStatus(string.format("Auto R (%s): virou %.0f° para %s (%.1f studs)%s",
-        tostring(reason or "R"), math.deg(math.abs(delta)), target.Name, dist or 0, kind))
-    log(string.format("Auto R: virada (%s) para %s | %.0f° | %.1f studs%s",
-        tostring(reason or "R"), target.Name, math.deg(math.abs(delta)), dist or 0, kind))
+    local smoothMs = math.floor(getAutoFaceSmoothSec() * 1000 + 0.5)
+    setStatus(string.format("Auto R (%s): virando %.0f° para %s (%.1f studs) em ~%dms%s",
+        tostring(reason or "R"), math.deg(math.abs(delta)), target.Name, dist or 0,
+        math.floor(smoothMs * (math.deg(math.abs(delta)) / 90) + 0.5), kind))
+    log(string.format("Auto R: virada (%s) para %s | %.0f° | %.1f studs | %.0fms/90°%s",
+        tostring(reason or "R"), target.Name, math.deg(math.abs(delta)), dist or 0, smoothMs, kind))
     return true
 end
 
@@ -3719,7 +3732,23 @@ local function driveStep()
             else
                 goal = enemyYaw
             end
-            d.yaw = goal
+            -- Rotação suave: AutoFaceSmoothMs = tempo para girar 90°.
+            -- 0 = instantâneo. Antes o alvo era aplicado direto (parecia hack).
+            local smooth = getAutoFaceSmoothSec()
+            local diff = wrapAngleRad(goal - d.yaw)
+            if smooth <= 0.001 then
+                if math.abs(diff) > 1e-4 then
+                    d.yaw = goal
+                    d.rotated = true
+                end
+            else
+                local maxStep = (math.rad(90) / smooth) * dt
+                local step = math.clamp(diff, -maxStep, maxStep)
+                if math.abs(step) > 1e-4 then
+                    d.yaw = d.yaw + step
+                    d.rotated = true
+                end
+            end
         end
     end
 
@@ -3761,6 +3790,7 @@ local function startDrive(char, pressAt, source)
     d.prevRot = hrp.CFrame - hrp.Position
     d.prevBusy = char:GetAttribute("CritBusyUntil")
     d.pressYaw = nil
+    d.rotated = false
     d.yaw = lookYaw(hrp.CFrame.LookVector)
     local hum = char:FindFirstChildOfClass("Humanoid")
     d.hum = hum
@@ -6606,6 +6636,9 @@ addSlider("Alcance do alvo (virada no R)", 4, 40, 1, 0, " studs",
 addSlider("Graus da virada no aperto do R", 0, 180, 5, 0, "°",
     function() return CONFIG.HeavyTurnDeg end,
     function(v) CONFIG.HeavyTurnDeg = math.clamp(math.floor(v + 0.5), 0, 180) end)
+addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 1000, 10, 0, " ms",
+    function() return CONFIG.AutoFaceSmoothMs end,
+    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 1000) end)
 addSegmented("Lado da virada", {
     { label = "Esq", value = "esq" },
     { label = "Dir", value = "dir" },
