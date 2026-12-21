@@ -3734,9 +3734,18 @@ local function driveStep()
             local smooth = getAutoFaceSmoothSec()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
 
-            -- O puxão só começa depois que o giro configurado termina
-            -- (spinDone) + o atraso configurado; nunca no meio do giro.
-            local pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
+            -- O puxão é sincronizado com o hit previsto do R: termina no
+            -- instante do hit (pullStart = firstHit - pullMs). O personagem
+            -- fica virado de lado/de costas (ângulo configurado) durante o
+            -- windup e só puxa para o oponente na hora do hit. Se o R ainda
+            -- não confirmou os hits, usa spinDoneAt + atraso como reserva.
+            local pullStart
+            if firstHit then
+                local spinAt = d.spinDone and d.spinDoneAt or math.huge
+                pullStart = math.max(spinAt, firstHit - pullMs)
+            else
+                pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
+            end
             local pullEnd = pullStart + pullMs
 
             local goal
@@ -3792,9 +3801,15 @@ local function driveStep()
                     d.yaw = spinGoal
                     d.spinDone = true
                     d.spinDoneAt = now
-                    setStatus(string.format(
-                        "Auto R: giro de %.0f° completo; puxando para %s em %dms",
-                        math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
+                    if firstHit then
+                        setStatus(string.format(
+                            "Auto R: giro de %.0f° completo; segurando até o hit para puxar para %s",
+                            math.deg(math.abs(offset)), target.Name))
+                    else
+                        setStatus(string.format(
+                            "Auto R: giro de %.0f° completo; puxando para %s em %dms",
+                            math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
+                    end
                 end
             end
             if smooth > 0.001 and maxRate and maxRate > 0 then
