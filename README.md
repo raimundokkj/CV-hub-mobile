@@ -3474,6 +3474,14 @@ local drive = {
     spinDone = false,
     spinDoneAt = 0,
     spinDeadline = nil,
+    spinStartAt = 0,
+    speedVar = 1,
+    overshootAmt = 0,
+    settling = false,
+    settleFrom = 0,
+    settleTo = 0,
+    settleStart = 0,
+    settleDur = 0.1,
 }
 local ownSwing = {
     active = false,
@@ -3820,17 +3828,13 @@ local function driveStep()
                     d.spinDoneAt = d.pressAt
                 end
             end
-            if not d.spinDone and math.abs(spinGoal - d.yaw) < 0.01 then
+            if not d.spinDone and not d.settling and math.abs(spinGoal - d.yaw) < 0.01 then
                 d.spinDone = true
                 d.spinDoneAt = now
             end
             local smooth = getAutoFaceSmoothSec()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
-            -- O puxão começa no instante previsto do hit (firstHit) e dura
-            -- pullMs: antes disso o personagem fica virado de lado/de costas
-            -- no ângulo configurado, girando na velocidade dos ms escolhidos
-            -- (sem compressão). Reserva quando o hit ainda não é conhecido:
-            -- spinDoneAt + atraso configurado.
+
             local pullStart
             if firstHit then
                 pullStart = firstHit
@@ -3842,24 +3846,29 @@ local function driveStep()
             end
             local pullEnd = pullStart + pullMs
 
-            local goal
             local pullingNow = (now >= pullStart and now < pullEnd)
             if pullingNow then
-                local p = math.clamp((now - pullStart) / pullMs, 0, 1)
-                local e = p -- linear: velocidade constante e mais lenta no meio
-                goal = enemyYaw + offset * (1 - e)
-            elseif now < pullStart then
-                goal = spinGoal
-            else
-                goal = enemyYaw
+                d.spinDone = true
+                d.settling = false
+                if d.spinDoneAt == 0 then
+                    d.spinDoneAt = now
+                end
             end
 
             if pullingNow then
+                -- Puxão humanizado: ease-in-out suave (60% linear + 40%
+                -- smoothstep) no giro e no avanço, sem pico de velocidade.
+                local p = math.clamp((now - pullStart) / pullMs, 0, 1)
+                local ss = p * p * (3 - 2 * p)
+                local e = 0.6 * p + 0.4 * ss
+                d.yaw = enemyYaw + offset * (1 - e)
+                d.rotated = true
                 local pullStuds = getHeavyPullStuds()
                 if pullStuds > 0 and d.pullLeft > 0 then
                     local remain = (dist or 0) - 2.0
                     if remain > 0.05 then
-                        local stepLen = math.min(d.pullLeft, (pullStuds / pullMs) * dt, remain)
+                        local velFactor = 0.6 + 0.4 * (6 * p * (1 - p))
+                        local stepLen = math.min(d.pullLeft, (pullStuds / pullMs) * dt * velFactor, remain)
                         if stepLen > 1e-4 then
                             newPos = pos + toFlat * stepLen
                             d.pullLeft = d.pullLeft - stepLen
@@ -3871,53 +3880,95 @@ local function driveStep()
                         end
                     end
                 end
-            end
-
-            -- Rotação suave: AutoFaceSmoothMs = tempo para girar 90°.
-            -- O diff NÃO usa wrap: com HeavyTurnDeg > 180 o alvo fica a mais
-            -- de 2π e o personagem dá a volta completa configurada (> 360°).
-            local diff = goal - d.yaw
-            if pullingNow or smooth <= 0.001 or not maxRate then
-                -- Durante o puxão a rotação segue o easing de pullMs (duração
-                -- configurável em "Tempo do puxão de volta"), sem acelerar
-                -- pelos ms do giro inicial.
-                if math.abs(diff) > 1e-4 then
-                    d.yaw = goal
-                    d.rotated = true
-                end
-                if not d.spinDone and math.abs(spinGoal - d.yaw) < 0.01 then
-                    d.spinDone = true
-                    d.spinDoneAt = now
+            elseif now < pullStart then
+                if not d.spinDone then
+                    if d.settling then
+                        local p = math.clamp((now - d.settleStart) / math.max(d.settleDur, 0.01), 0, 1)
+                        local e = p * p * (3 - 2 * p)
+                        d.yaw = d.settleFrom + (d.settleTo - d.settleFrom) * e
+                        d.rotated = true
+                        if p >= 1 then
+                            d.yaw = spinGoal
+                            d.settling = false
+                            d.spinDone = true
+                            d.spinDoneAt = now
+                            if firstHit then
+                                setStatus(string.format(
+                                    "Auto R: giro de %.0f° completo; segurando virado até o hit para puxar para %s",
+                                    math.deg(math.abs(offset)), target.Name))
+                            else
+                                setStatus(string.format(
+                                    "Auto R: giro de %.0f° completo; puxando para %s em %dms",
+                                    math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
+                            end
+                        end
+                    elseif smooth <= 0.001 or not maxRate or now < d.spinStartAt then
+                        -- 0 ms = instantâneo; antes do tempinho de reação
+                        -- humana (35-70ms) o personagem ainda não girou.
+                        if (smooth <= 0.001 or not maxRate) and now >= d.spinStartAt then
+                            local dirSign = (offset >= 0) and 1 or -1
+                            d.yaw = spinGoal + dirSign * d.overshootAmt
+                            d.rotated = true
+                            d.settling = true
+                            d.settleFrom = d.yaw
+                            d.settleTo = spinGoal
+                            d.settleStart = now
+                            d.settleDur = 0.09
+                        end
+                    else
+                        local diffSpin = spinGoal - d.yaw
+                        local absRem = math.abs(diffSpin)
+                        local elapsed = now - d.spinStartAt
+                        -- Acelera no começo e desacelera no fim (curva humana).
+                        local accel = math.clamp(0.22 + 0.78 * (elapsed / 0.10), 0.22, 1)
+                        local decel = math.clamp(0.30 + 0.70 * (absRem / 0.45), 0.30, 1)
+                        local rate = maxRate * d.speedVar * accel * decel
+                        local maxStep = rate * dt
+                        if absRem <= maxStep + 0.004 then
+                            -- Encostou no ângulo: pequeno overshoot e acomoda
+                            -- de volta (como um giro humano real).
+                            local dirSign = (diffSpin >= 0) and 1 or -1
+                            d.yaw = spinGoal + dirSign * d.overshootAmt
+                            d.rotated = true
+                            d.settling = true
+                            d.settleFrom = d.yaw
+                            d.settleTo = spinGoal
+                            d.settleStart = now
+                            d.settleDur = 0.09 + math.random() * 0.05
+                        else
+                            local step = math.clamp(diffSpin, -maxStep, maxStep)
+                            if math.abs(step) > 1e-4 then
+                                d.yaw = d.yaw + step
+                                d.rotated = true
+                            end
+                        end
+                    end
+                else
+                    -- Segurando virado de lado/de costas até o hit: leve
+                    -- balanço de respiração para não parecer robô.
+                    d.yaw = spinGoal + math.sin(now * 2.4) * 0.006
                 end
             else
-                local rate = maxRate
-                local maxStep = rate * dt
-                local step = math.clamp(diff, -maxStep, maxStep)
-                if math.abs(step) > 1e-4 then
-                    d.yaw = d.yaw + step
+                -- Depois do puxão: encara o inimigo com aproximação suave.
+                local diffEnd = enemyYaw - d.yaw
+                if math.abs(diffEnd) < 0.01 then
+                    d.yaw = enemyYaw
+                elseif smooth <= 0.001 or not maxRate then
+                    d.yaw = enemyYaw
                     d.rotated = true
-                end
-                -- Marca o giro inicial como concluído ao encostar no alvo.
-                if not d.spinDone and math.abs(spinGoal - d.yaw) <= maxStep + 0.003 then
-                    d.yaw = spinGoal
-                    d.spinDone = true
-                    d.spinDoneAt = now
-                    if firstHit then
-                        setStatus(string.format(
-                            "Auto R: giro de %.0f° completo; segurando virado até o hit para puxar para %s",
-                            math.deg(math.abs(offset)), target.Name))
-                    else
-                        setStatus(string.format(
-                            "Auto R: giro de %.0f° completo; puxando para %s em %dms",
-                            math.deg(math.abs(offset)), target.Name, math.floor(delay * 1000 + 0.5)))
+                else
+                    local stepEnd = math.clamp(diffEnd, -maxRate * dt, maxRate * dt)
+                    if math.abs(stepEnd) > 1e-4 then
+                        d.yaw = d.yaw + stepEnd
+                        d.rotated = true
                     end
                 end
             end
             if smooth > 0.001 and maxRate and maxRate > 0 then
-                local need = math.abs(goal - d.yaw) / maxRate
+                local need = (math.abs(enemyYaw - d.yaw) + ((not d.spinDone) and math.abs(offset) or 0)) / maxRate
                 local extra = math.max(0, pullEnd - now)
-                if d.stopAt < now + need + extra + 0.4 then
-                    d.stopAt = now + need + extra + 0.4
+                if d.stopAt < now + need + extra + d.settleDur + 0.6 then
+                    d.stopAt = now + need + extra + d.settleDur + 0.6
                 end
             end
         end
@@ -3966,6 +4017,16 @@ local function startDrive(char, pressAt, source)
     d.spinDone = false
     d.spinDoneAt = 0
     d.spinDeadline = nil
+    d.settling = false
+    -- Humanização: pequeno tempo de reação (35-70ms), variação de
+    -- velocidade por aperto (±12%) e overshoot de ~0,7°-1,5° que acomoda.
+    d.spinStartAt = d.pressAt + 0.035 + math.random() * 0.035
+    d.speedVar = 0.88 + math.random() * 0.24
+    d.overshootAmt = 0.012 + math.random() * 0.014
+    d.settleFrom = 0
+    d.settleTo = 0
+    d.settleStart = 0
+    d.settleDur = 0.1
     d.yaw = lookYaw(hrp.CFrame.LookVector)
     local hum = char:FindFirstChildOfClass("Humanoid")
     d.hum = hum
