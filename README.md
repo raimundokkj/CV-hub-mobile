@@ -1354,6 +1354,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
+    AutoFaceCfgV = 2,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1483,6 +1484,15 @@ local function cfgLoad()
 end
 
 cfgLoad()
+
+-- Migração: em versões antigas o F6/"ligar tudo" desligava junto a virada
+-- automática do R, e isso ficava salvo no CVHub_config.lua (AutoFaceR=false),
+-- deixando a virada muda mesmo com o código novo. Se o config salvo é de
+-- antes desta versão, religa a virada uma única vez (dá para desligar depois).
+if tonumber(CONFIG.AutoFaceCfgV) ~= 2 then
+    CONFIG.AutoFaceR = true
+    CONFIG.AutoFaceCfgV = 2
+end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
 -- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
@@ -2096,9 +2106,10 @@ state.parryLook = (function()
 end)()
 
 -- ===================== FOCO EM UM ALVO (1V1) ========================
--- Escolhe UMA pessoa para o script focar (a mais próxima da mira dentro do
--- FOV/alcance). Com o foco ligado, Auto Parry, Auto Counter e a virada/puxão
--- do R só reagem a esse alvo: quem atacar por trás ou de fora é ignorado.
+-- Escolhe UMA pessoa para o script focar (a mais próxima da mira ou da frente
+-- do personagem, dentro do FOV/alcance). Com o foco ligado, Auto Parry, Auto
+-- Counter e a virada/puxão do R só reagem a esse alvo: quem atacar por trás ou
+-- de fora é ignorado.
 state.focusCtl = (function()
     local focus = { model = nil, manual = false, nextScanAt = 0 }
 
@@ -2119,19 +2130,22 @@ state.focusCtl = (function()
         return getHRP(model) ~= nil
     end
 
+    -- Retorna angulo em relacao a camera (graus), distancia (studs) e angulo
+    -- em relacao ao personagem (graus).
     local function angleAndDist(model)
         local me = getLocalChar()
         local myHrp = me and getHRP(me)
         local hrp = model and getHRP(model)
         if not myHrp or not hrp then
-            return nil, nil
+            return nil, nil, nil
         end
         local to = hrp.Position - myHrp.Position
         local flat = Vector3.new(to.X, 0, to.Z)
         local dist = flat.Magnitude
         if dist < 1e-3 then
-            return 0, 0
+            return 0, 0, 0
         end
+        local dir = flat.Unit
         local fwd = nil
         local cam = Workspace.CurrentCamera
         if cam then
@@ -2150,8 +2164,18 @@ state.focusCtl = (function()
                 fwd = Vector3.new(0, 0, -1)
             end
         end
-        local ang = math.deg(math.acos(math.clamp(fwd:Dot(flat.Unit), -1, 1)))
-        return ang, dist
+        local ang = math.deg(math.acos(math.clamp(fwd:Dot(dir), -1, 1)))
+        local charFwd = nil
+        local clv = myHrp.CFrame.LookVector
+        local cf = Vector3.new(clv.X, 0, clv.Z)
+        if cf.Magnitude > 0.05 then
+            charFwd = cf.Unit
+        end
+        local charAng = 0
+        if charFwd then
+            charAng = math.deg(math.acos(math.clamp(charFwd:Dot(dir), -1, 1)))
+        end
+        return ang, dist, charAng
     end
 
     local function collectCandidates(range, fov, exclude)
@@ -2165,14 +2189,17 @@ state.focusCtl = (function()
             if not isFocusable(m) then
                 return
             end
-            local a, d = angleAndDist(m)
+            local a, d, ca = angleAndDist(m)
             if not a or not d or d > range then
                 return
             end
-            if fov < 359.5 and a > fov * 0.5 then
+            local inCam = (fov >= 359.5) or (a <= fov * 0.5)
+            local inChar = (ca ~= nil) and (ca <= 75)
+            if not inCam and not inChar then
                 return
             end
-            cands[#cands + 1] = { m = m, score = a * 0.75 + d * 1.2 }
+            local effective = math.min(a, ca or a)
+            cands[#cands + 1] = { m = m, score = effective * 0.75 + d * 1.2 }
         end
         local plist = Players:GetPlayers()
         for i = 1, #plist do
@@ -2189,6 +2216,18 @@ state.focusCtl = (function()
                 local c = ch[i]
                 if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
                     consider(c)
+                elseif c:IsA("Folder") and c.Name ~= "Players" and c.Name ~= "Camera" then
+                    local okS, subs = pcall(function()
+                        return c:GetChildren()
+                    end)
+                    if okS and type(subs) == "table" then
+                        for j = 1, #subs do
+                            local s = subs[j]
+                            if s:IsA("Model") and s:FindFirstChildOfClass("Humanoid") then
+                                consider(s)
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -2228,11 +2267,15 @@ state.focusCtl = (function()
             end
         end
         if cur then
-            local a, d = angleAndDist(cur)
+            local a, d, ca = angleAndDist(cur)
             if not d or d > range * 1.5 then
                 cur = nil
-            elseif not focus.manual and a and fov < 359.5 and a > math.max(fov * 0.5 + 20, 100) then
-                cur = nil
+            elseif not focus.manual then
+                local farCam = (a and fov < 359.5 and a > math.max(fov * 0.5 + 20, 100))
+                local farChar = (ca and ca > 110)
+                if farCam and farChar then
+                    cur = nil
+                end
             end
         end
         if focus.manual then
@@ -3701,7 +3744,7 @@ local function startDrive(char, pressAt, source)
     d.stopAt = d.pressAt + 1.4
     d.lastStepAt = now
     unbindDriveStep()
-    RunService:BindToRenderStep(AUTO_FACE_BIND, Enum.RenderPriority.Character.Value + 1, driveStep)
+    RunService:BindToRenderStep(AUTO_FACE_BIND, Enum.RenderPriority.Last.Value, driveStep)
     return d
 end
 
@@ -4172,11 +4215,60 @@ local function onHeavyAction(actionName, inputState, inputObject)
         local ctx = beginPressAim(char, "R tecla")
         if ctx then
             task.defer(function()
-                pcall(confirmPress, ctx, char, "R tecla", 0.09)
+                pcall(confirmPress, ctx, char, "R tecla", 0.12)
             end)
         end
     end)
     return Enum.ContextActionResult.Pass
+end
+
+-- Gatilho extra direto no UserInputService: dispara a virada em qualquer
+-- aperto manual da tecla/botão Heavy (padrão R / ButtonR1), mesmo que o bind
+-- do ContextActionService não rode no executor ou o jogo consuma a entrada.
+local heavyKeyConn = nil
+local function onHeavyKeyInput(input, processed)
+    if not CONFIG.AutoFaceR then
+        return
+    end
+    local kc = input.KeyCode
+    if kc == nil or kc == Enum.KeyCode.Unknown then
+        return
+    end
+    local ut = input.UserInputType
+    if ut ~= Enum.UserInputType.Keyboard and ut ~= Enum.UserInputType.Gamepad1
+        and ut ~= Enum.UserInputType.Gamepad2 and ut ~= Enum.UserInputType.Gamepad3 then
+        return
+    end
+    local okMatch, matched = pcall(function()
+        local inputs = getHeavyInputs()
+        for i = 1, #inputs do
+            if inputs[i] == kc then
+                return true
+            end
+        end
+        return false
+    end)
+    if not okMatch or not matched then
+        return
+    end
+    pcall(function()
+        local okF, focused = pcall(function()
+            return UserInputService:GetFocusedTextBox()
+        end)
+        if okF and focused then
+            return
+        end
+        local char = getLocalChar()
+        if not char then
+            return
+        end
+        local ctx = beginPressAim(char, "R tecla")
+        if ctx then
+            task.defer(function()
+                pcall(confirmPress, ctx, char, "R tecla", 0.12)
+            end)
+        end
+    end)
 end
 
 local function unbindHeavyAction()
@@ -4193,7 +4285,8 @@ local function bindHeavyAction()
     end
     local ok = pcall(function()
         ContextActionService:BindActionAtPriority(
-            AUTO_FACE_ACTION, onHeavyAction, false, 5000, unpack(inputs)
+            AUTO_FACE_ACTION, onHeavyAction, false,
+            Enum.ContextActionPriority.High.Value + 100, unpack(inputs)
         )
     end)
     if ok then
@@ -4214,6 +4307,14 @@ end
 
 local function installHeavyBind()
     pcall(bindHeavyAction)
+    if not heavyKeyConn then
+        local okU, conn = pcall(function()
+            return UserInputService.InputBegan:Connect(onHeavyKeyInput)
+        end)
+        if okU and conn then
+            heavyKeyConn = conn
+        end
+    end
     if not keybindsChangedConn then
         local okKb, kb = pcall(function()
             return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Utils"):WaitForChild("Keybinds"))
@@ -4231,6 +4332,12 @@ end
 
 local function uninstallHeavyBind()
     unbindHeavyAction()
+    if heavyKeyConn then
+        pcall(function()
+            heavyKeyConn:Disconnect()
+        end)
+        heavyKeyConn = nil
+    end
     if keybindsChangedConn then
         pcall(function()
             keybindsChangedConn:Disconnect()
@@ -4256,9 +4363,15 @@ installM2AutoFaceHook = function()
         if okR and type(mod) == "table" and type(mod.OnM2Activated) == "function" then
             M2 = mod
         else
-            setStatus("Auto R: módulo M2 do jogo indisponível (hook não instalado)")
-            log("[Gakuran AC] Hook do R: M2 indisponível:", okR and "sem OnM2Activated" or mod)
-            return false
+            local okR2, mod2 = pcall(require, CombatBase:FindFirstChild("M2"))
+            if okR2 and type(mod2) == "table" and type(mod2.OnM2Activated) == "function" then
+                okR, mod = okR2, mod2
+                M2 = mod2
+            else
+                setStatus("Auto R: módulo M2 do jogo indisponível (hook não instalado)")
+                log("[Gakuran AC] Hook do R: M2 indisponível:", okR and "sem OnM2Activated" or mod)
+                return false
+            end
         end
     end
     m2OrigOnM2Activated = M2.OnM2Activated
@@ -4277,7 +4390,7 @@ installM2AutoFaceHook = function()
             end
             local r1, r2, r3 = m2OrigOnM2Activated(...)
             if ctx then
-                pcall(confirmPress, ctx, char, "R", 0.06)
+                pcall(confirmPress, ctx, char, "R", 0.1)
             end
             return r1, r2, r3
         end
@@ -6846,6 +6959,9 @@ task.spawn(function()
             )
             if refreshAPBStatus then
                 refreshAPBStatus()
+            end
+            if refreshUI then
+                refreshUI()
             end
         end)
         task.wait(0.25)
