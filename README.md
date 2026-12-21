@@ -1339,8 +1339,8 @@ local CONFIG = {
     -- ----- VIRADA NO R / M2 / HEAVY (manual, independente do Auto Counter) -----
     AutoFaceR = true,          -- liga/desliga: virada automática em todo R/M2/Heavy (tecla, gamepad, touch)
     AutoFaceRange = 16,        -- distância máx. (studs) para escolher o inimigo válido mais próximo
-    AutoFaceSmoothMs = 250,    -- velocidade da virada: ms para girar 90° (0 = instantânea; quanto maior, mais suave)
-    HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 = encara o inimigo, 90 = de lado, 180 = de costas)
+    AutoFaceSmoothMs = 450,    -- velocidade da virada: ms para girar 90° (0 = instantânea; até 5000 = bem devagar)
+    HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 a 720: acima de 360 dá volta completa)
     HeavyTurnSide = "dir",     -- "esq" ou "dir": para que lado vira no aperto
     HeavyPullDelayMs = 120,    -- atraso (ms) depois do R para começar a puxar de volta para o oponente
     HeavyPullMs = 160,         -- duração (ms) do puxão de volta (giro + avanço até o oponente)
@@ -1354,7 +1354,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 3,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 4,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1501,7 +1501,14 @@ do
             CONFIG.AutoFaceSmoothMs = 250
         end
     end
-    CONFIG.AutoFaceCfgV = 3
+    if faceCfgV < 4 then
+        CONFIG.AutoFaceR = true
+        local smoothSaved2 = tonumber(CONFIG.AutoFaceSmoothMs) or 0
+        if smoothSaved2 < 450 then
+            CONFIG.AutoFaceSmoothMs = 450
+        end
+    end
+    CONFIG.AutoFaceCfgV = 4
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3372,6 +3379,7 @@ local drive = {
     hum = nil,
     prevAutoRotate = nil,
     rotated = false,
+    enemyYaw = nil,
 }
 local ownSwing = {
     active = false,
@@ -3529,11 +3537,11 @@ local function getAutoFaceRange()
 end
 
 local function getAutoFaceSmoothSec()
-    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 250) / 1000, 0, 2)
+    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 450) / 1000, 0, 5)
 end
 
 local function getHeavyTurnOffset()
-    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 180)
+    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 720)
     if deg <= 0.01 then
         return 0
     end
@@ -3591,6 +3599,7 @@ local function stopDrive(restore)
     d.hum = nil
     d.prevAutoRotate = nil
     d.rotated = false
+    d.enemyYaw = nil
 end
 
 -- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
@@ -3626,24 +3635,27 @@ local function aimAtNearestNow(char, reason)
     end
     local offset = getHeavyTurnOffset()
     local delta = wrapAngleRad((lookYaw(toFlat) + offset) - lookYaw(curLook))
-    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 180)
+    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 720)
     local kind = ""
-    if deg >= 150 then
+    if deg > 180 then
+        kind = string.format(" [giro de %.0f°]", deg)
+    elseif deg >= 150 then
         kind = " [de costas]"
     elseif deg >= 45 then
         kind = " [de lado]"
     end
-    if math.abs(delta) < math.rad(2) then
+    if deg <= 180 and math.abs(delta) < math.rad(2) then
         setStatus(string.format("Auto R (%s): já virado para %s (%.0f°)%s",
             tostring(reason or "R"), target.Name, deg, kind))
         return true
     end
+    local turnDeg = (deg > 180) and deg or math.deg(math.abs(delta))
     local smoothMs = math.floor(getAutoFaceSmoothSec() * 1000 + 0.5)
     setStatus(string.format("Auto R (%s): virando %.0f° para %s (%.1f studs) em ~%dms%s",
-        tostring(reason or "R"), math.deg(math.abs(delta)), target.Name, dist or 0,
-        math.floor(smoothMs * (math.deg(math.abs(delta)) / 90) + 0.5), kind))
+        tostring(reason or "R"), turnDeg, target.Name, dist or 0,
+        math.floor(smoothMs * (turnDeg / 90) + 0.5), kind))
     log(string.format("Auto R: virada (%s) para %s | %.0f° | %.1f studs | %.0fms/90°%s",
-        tostring(reason or "R"), target.Name, math.deg(math.abs(delta)), dist or 0, smoothMs, kind))
+        tostring(reason or "R"), target.Name, turnDeg, dist or 0, smoothMs, kind))
     return true
 end
 
@@ -3693,7 +3705,14 @@ local function driveStep()
     if thrp then
         local toFlat = flatUnit(thrp.Position - pos)
         if toFlat then
-            local enemyYaw = lookYaw(toFlat)
+            local enemyRaw = lookYaw(toFlat)
+            if d.enemyYaw == nil then
+                d.yaw = enemyRaw + wrapAngleRad(d.yaw - enemyRaw)
+                d.enemyYaw = enemyRaw
+            else
+                d.enemyYaw = d.enemyYaw + wrapAngleRad(enemyRaw - d.enemyYaw)
+            end
+            local enemyYaw = d.enemyYaw
             local offset = getHeavyTurnOffset()
             local delay = math.clamp((tonumber(CONFIG.HeavyPullDelayMs) or 120) / 1000, 0, 0.5)
             local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 160) / 1000, 0.03, 0.6)
@@ -3733,20 +3752,30 @@ local function driveStep()
                 goal = enemyYaw
             end
             -- Rotação suave: AutoFaceSmoothMs = tempo para girar 90°.
-            -- 0 = instantâneo. Antes o alvo era aplicado direto (parecia hack).
+            -- O diff NÃO usa wrap: com HeavyTurnDeg > 180 o alvo fica a mais
+            -- de 2π e o personagem dá a volta completa configurada (> 360°).
             local smooth = getAutoFaceSmoothSec()
-            local diff = wrapAngleRad(goal - d.yaw)
+            local diff = goal - d.yaw
             if smooth <= 0.001 then
                 if math.abs(diff) > 1e-4 then
                     d.yaw = goal
                     d.rotated = true
                 end
             else
-                local maxStep = (math.rad(90) / smooth) * dt
+                local maxRate = math.rad(90) / smooth
+                local maxStep = maxRate * dt
                 local step = math.clamp(diff, -maxStep, maxStep)
                 if math.abs(step) > 1e-4 then
                     d.yaw = d.yaw + step
                     d.rotated = true
+                end
+                -- Mantém o drive vivo até terminar o giro configurado
+                -- (giros grandes/velocidades lentas podem passar do hit).
+                if maxRate > 0 then
+                    local need = math.abs(goal - d.yaw) / maxRate
+                    if d.stopAt < now + need + 0.35 then
+                        d.stopAt = now + need + 0.35
+                    end
                 end
             end
         end
@@ -3791,6 +3820,7 @@ local function startDrive(char, pressAt, source)
     d.prevBusy = char:GetAttribute("CritBusyUntil")
     d.pressYaw = nil
     d.rotated = false
+    d.enemyYaw = nil
     d.yaw = lookYaw(hrp.CFrame.LookVector)
     local hum = char:FindFirstChildOfClass("Humanoid")
     d.hum = hum
@@ -6633,12 +6663,12 @@ end, setAutoFaceR)
 addSlider("Alcance do alvo (virada no R)", 4, 40, 1, 0, " studs",
     function() return CONFIG.AutoFaceRange end,
     function(v) CONFIG.AutoFaceRange = math.clamp(math.floor(v + 0.5), 4, 40) end)
-addSlider("Graus da virada no aperto do R", 0, 180, 5, 0, "°",
+addSlider("Graus da virada no aperto do R", 0, 720, 5, 0, "°",
     function() return CONFIG.HeavyTurnDeg end,
-    function(v) CONFIG.HeavyTurnDeg = math.clamp(math.floor(v + 0.5), 0, 180) end)
-addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 1000, 10, 0, " ms",
+    function(v) CONFIG.HeavyTurnDeg = math.clamp(math.floor(v + 0.5), 0, 720) end)
+addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 5000, 50, 0, " ms",
     function() return CONFIG.AutoFaceSmoothMs end,
-    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 1000) end)
+    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 5000) end)
 addSegmented("Lado da virada", {
     { label = "Esq", value = "esq" },
     { label = "Dir", value = "dir" },
