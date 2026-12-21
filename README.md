@@ -2176,6 +2176,279 @@ state.parryLook = (function()
     return { start = start, stop = stop }
 end)()
 
+-- ===================== FOCO EM UM ALVO (1V1) ========================
+-- Escolhe UMA pessoa para o script focar (a mais próxima da mira ou da frente
+-- do personagem, dentro do FOV/alcance). Com o foco ligado, Auto Parry, Auto
+-- Counter e a virada/puxão do R só reagem a esse alvo: quem atacar por trás ou
+-- de fora é ignorado.
+state.focusCtl = (function()
+    local focus = { model = nil, manual = false, nextScanAt = 0 }
+
+    local function isFocusable(model)
+        if not model or model == getLocalChar() then
+            return false
+        end
+        if not model:IsA("Model") or not model:IsDescendantOf(Workspace) then
+            return false
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then
+            return false
+        end
+        if model:GetAttribute("Ragdoll") == true or model:GetAttribute("Downed") == true then
+            return false
+        end
+        return getHRP(model) ~= nil
+    end
+
+    -- Retorna angulo em relacao a camera (graus), distancia (studs) e angulo
+    -- em relacao ao personagem (graus).
+    local function angleAndDist(model)
+        local me = getLocalChar()
+        local myHrp = me and getHRP(me)
+        local hrp = model and getHRP(model)
+        if not myHrp or not hrp then
+            return nil, nil, nil
+        end
+        local to = hrp.Position - myHrp.Position
+        local flat = Vector3.new(to.X, 0, to.Z)
+        local dist = flat.Magnitude
+        if dist < 1e-3 then
+            return 0, 0, 0
+        end
+        local dir = flat.Unit
+        local fwd = nil
+        local cam = Workspace.CurrentCamera
+        if cam then
+            local lv = cam.CFrame.LookVector
+            local f = Vector3.new(lv.X, 0, lv.Z)
+            if f.Magnitude > 0.05 then
+                fwd = f.Unit
+            end
+        end
+        if not fwd then
+            local lv = myHrp.CFrame.LookVector
+            local f = Vector3.new(lv.X, 0, lv.Z)
+            if f.Magnitude > 0.05 then
+                fwd = f.Unit
+            else
+                fwd = Vector3.new(0, 0, -1)
+            end
+        end
+        local ang = math.deg(math.acos(math.clamp(fwd:Dot(dir), -1, 1)))
+        local charFwd = nil
+        local clv = myHrp.CFrame.LookVector
+        local cf = Vector3.new(clv.X, 0, clv.Z)
+        if cf.Magnitude > 0.05 then
+            charFwd = cf.Unit
+        end
+        local charAng = 0
+        if charFwd then
+            charAng = math.deg(math.acos(math.clamp(charFwd:Dot(dir), -1, 1)))
+        end
+        return ang, dist, charAng
+    end
+
+    local function collectCandidates(range, fov, exclude)
+        local cands = {}
+        local seen = {}
+        local function consider(m)
+            if not m or seen[m] or m == exclude then
+                return
+            end
+            seen[m] = true
+            if not isFocusable(m) then
+                return
+            end
+            local a, d, ca = angleAndDist(m)
+            if not a or not d or d > range then
+                return
+            end
+            local inCam = (fov >= 359.5) or (a <= fov * 0.5)
+            local inChar = (ca ~= nil) and (ca <= 75)
+            if not inCam and not inChar then
+                return
+            end
+            local effective = math.min(a, ca or a)
+            cands[#cands + 1] = { m = m, score = effective * 0.75 + d * 1.2 }
+        end
+        local plist = Players:GetPlayers()
+        for i = 1, #plist do
+            local plr = plist[i]
+            if plr ~= LocalPlayer then
+                consider(plr.Character)
+            end
+        end
+        local okC, ch = pcall(function()
+            return Workspace:GetChildren()
+        end)
+        if okC and type(ch) == "table" then
+            for i = 1, #ch do
+                local c = ch[i]
+                if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+                    consider(c)
+                elseif c:IsA("Folder") and c.Name ~= "Players" and c.Name ~= "Camera" then
+                    local okS, subs = pcall(function()
+                        return c:GetChildren()
+                    end)
+                    if okS and type(subs) == "table" then
+                        for j = 1, #subs do
+                            local s = subs[j]
+                            if s:IsA("Model") and s:FindFirstChildOfClass("Humanoid") then
+                                consider(s)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(cands, function(x, y)
+            return x.score < y.score
+        end)
+        return cands
+    end
+
+    local function getRange()
+        return math.clamp(tonumber(CONFIG.FocusRange) or 30, 5, 80)
+    end
+
+    local function getFov()
+        return math.clamp(tonumber(CONFIG.FocusFOV) or 120, 30, 360)
+    end
+
+    local function getTarget()
+        if not CONFIG.FocusLock then
+            focus.model = nil
+            return nil
+        end
+        local now = os.clock()
+        local me = getLocalChar()
+        local myHrp = me and getHRP(me)
+        if not myHrp then
+            focus.model = nil
+            return nil
+        end
+        local range = getRange()
+        local fov = getFov()
+        local cur = focus.model
+        if cur and not isFocusable(cur) then
+            cur = nil
+            if focus.manual then
+                focus.manual = false
+            end
+        end
+        if cur then
+            local a, d, ca = angleAndDist(cur)
+            if not d or d > range * 1.5 then
+                cur = nil
+            elseif not focus.manual then
+                local farCam = (a and fov < 359.5 and a > math.max(fov * 0.5 + 20, 100))
+                local farChar = (ca and ca > 110)
+                if farCam and farChar then
+                    cur = nil
+                end
+            end
+        end
+        if focus.manual then
+            focus.model = cur
+            return cur
+        end
+        if cur then
+            focus.model = cur
+            return cur
+        end
+        if now < focus.nextScanAt then
+            return focus.model
+        end
+        focus.nextScanAt = now + 0.25
+        local cands = collectCandidates(range, fov, nil)
+        local best = cands[1] and cands[1].m or nil
+        if best and best ~= focus.model then
+            log("[Gakuran AC] Foco (1v1): " .. tostring(best.Name))
+        end
+        focus.model = best
+        return best
+    end
+
+    local function allows(model)
+        if not CONFIG.FocusLock then
+            return true
+        end
+        if not model then
+            return true
+        end
+        local ft = getTarget()
+        if not ft then
+            return false
+        end
+        return model == ft
+    end
+
+    local function cycle()
+        if not CONFIG.FocusLock then
+            return nil
+        end
+        local cands = collectCandidates(getRange(), getFov(), nil)
+        if #cands == 0 then
+            focus.model = nil
+            focus.manual = false
+            return nil
+        end
+        local idx = 0
+        for i = 1, #cands do
+            if cands[i].m == focus.model then
+                idx = i
+                break
+            end
+        end
+        local nextIdx = (idx % #cands) + 1
+        focus.model = cands[nextIdx].m
+        focus.manual = true
+        focus.nextScanAt = 0
+        local a, d = angleAndDist(focus.model)
+        log(string.format("[Gakuran AC] Foco manual: %s (%.1f studs, %.0f°)",
+            tostring(focus.model.Name), d or 0, a or 0))
+        return focus.model
+    end
+
+    local function setLock(on)
+        CONFIG.FocusLock = on and true or false
+        if not CONFIG.FocusLock then
+            focus.model = nil
+            focus.manual = false
+        end
+    end
+
+    local function status()
+        if not CONFIG.FocusLock then
+            return "Foco (1v1): desligado"
+        end
+        local ft = getTarget()
+        if not ft then
+            return "Foco (1v1): nenhum alvo na frente (parry/counter/R ignoram quem atacar)"
+        end
+        local a, d = angleAndDist(ft)
+        local mode = focus.manual and "manual (tecla)" or "automático"
+        return string.format("Foco (1v1): %s | %.1f studs | %.0f° da mira | %s",
+            tostring(ft.Name), d or 0, a or 0, mode)
+    end
+
+    local function clear()
+        focus.model = nil
+        focus.manual = false
+        focus.nextScanAt = 0
+    end
+
+    return {
+        get = getTarget,
+        allows = allows,
+        cycle = cycle,
+        setLock = setLock,
+        status = status,
+        clear = clear,
+    }
+end)()
+
 -- ========================= BLOCK (PARRY) ===========================
 local function releaseBlock(reason)
     if not state.heldBlock then
