@@ -108,12 +108,12 @@ local function cvhubInitMenuLayout(deps)
         m.lastW, m.lastH = vw, vh
         local isTouch = uis.TouchEnabled == true
         local topInset = isTouch and 44 or 0
-        local scale = math.clamp((vw - 16) / 336, 0.55, 1)
+        local scale = math.clamp((vw - 16) / 660, 0.55, 1)
         local availH = math.max(180, vh - topInset - 16)
-        local logicalH = math.min(474, availH / scale)
+        local logicalH = math.min(540, availH / scale)
         scaleObj.Scale = scale
-        main.Size = UDim2.new(0, 336, 0, logicalH)
-        local absW = 336 * scale
+        main.Size = UDim2.new(0, 660, 0, logicalH)
+        local absW = 660 * scale
         local absH = logicalH * scale
         if not m.moved then
             local px = (vw - absW) * 0.5
@@ -3797,18 +3797,6 @@ local function driveStep()
                 end
             else
                 local rate = maxRate
-                if pullingNow then
-                    -- No puxão, garante chegar encarando o inimigo ao fim do
-                    -- tempo do puxão mesmo que os ms configurados sejam lentos.
-                    local timeLeft = pullEnd - now
-                    if timeLeft < 0.02 then
-                        timeLeft = 0.02
-                    end
-                    local needed = math.abs(diff) / timeLeft
-                    if needed > rate then
-                        rate = needed
-                    end
-                end
                 local maxStep = rate * dt
                 local step = math.clamp(diff, -maxStep, maxStep)
                 if math.abs(step) > 1e-4 then
@@ -5945,14 +5933,14 @@ end
 
 main = new("Frame", {
     Name = "Main",
-    Size = UDim2.new(0, 336, 0, 474),
-    Position = UDim2.new(0.5, -168, 0.5, -237),
+    Size = UDim2.new(0, 660, 0, 540),
+    Position = UDim2.new(0.5, -330, 0.5, -270),
     BackgroundColor3 = THEME.bg,
     BackgroundTransparency = math.clamp(tonumber(CONFIG.CustomBackgroundTransparency) or 0, 0, 0.8),
     BorderSizePixel = 0,
     Parent = menuGui,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = main
+new("UICorner", { CornerRadius = UDim.new(0, 14) }).Parent = main
 new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.3 }).Parent = main
 
 -- Fundo com degradê (fica atrás dos outros elementos; o UIGradient não tinge os filhos)
@@ -5965,7 +5953,7 @@ bgGradient = new("Frame", {
     ZIndex = 0,
     Parent = main,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = bgGradient
+new("UICorner", { CornerRadius = UDim.new(0, 14) }).Parent = bgGradient
 new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.3 }).Parent = bgGradient
 bgGradientEffect = new("UIGradient", {
     Color = ColorSequence.new(CONFIG.CustomBackground, CONFIG.CustomGradientColor),
@@ -5974,39 +5962,121 @@ bgGradientEffect = new("UIGradient", {
     Parent = bgGradient,
 })
 
-local titleBar = new("Frame", {
+state.ui = {}
+
+-- ------------------------- Cabeçalho (estilo Link Start) ------------
+titleBar = new("Frame", {
     Name = "TitleBar",
-    Size = UDim2.new(1, 0, 0, 54),
+    Size = UDim2.new(1, 0, 0, 58),
     BackgroundColor3 = THEME.header,
     BorderSizePixel = 0,
     Parent = main,
 })
-new("UICorner", { CornerRadius = UDim.new(0, 12) }).Parent = titleBar
-
-local titleLbl = new("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 5),
-    Size = UDim2.new(1, -64, 0, 24),
+new("UICorner", { CornerRadius = UDim.new(0, 14) }).Parent = titleBar
+do
+    local logo = new("Frame", {
+        Position = UDim2.new(0, 14, 0, 11),
+        Size = UDim2.new(0, 36, 0, 36),
+        BackgroundColor3 = THEME.accent,
+        BorderSizePixel = 0,
+        Parent = titleBar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 10) }).Parent = logo
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBlack,
+        TextSize = 14,
+        TextColor3 = THEME.onAccent,
+        Text = "CV",
+        Parent = logo,
+    })
+end
+titleLbl = new("TextLabel", {
+    Position = UDim2.new(0, 60, 0, 8),
+    Size = UDim2.new(1, -300, 0, 22),
     BackgroundTransparency = 1,
     Font = Enum.Font.GothamBlack,
     TextSize = 17,
-    TextColor3 = THEME.accent,
+    TextColor3 = THEME.text,
     TextXAlignment = Enum.TextXAlignment.Left,
     Text = "CV HUB",
     Parent = titleBar,
 })
-local subtitle = new("TextLabel", {
-    Position = UDim2.new(0, 14, 0, 29),
-    Size = UDim2.new(1, -64, 0, 16),
+subtitle = new("TextLabel", {
+    Position = UDim2.new(0, 60, 0, 30),
+    Size = UDim2.new(1, -300, 0, 16),
     BackgroundTransparency = 1,
     Font = Enum.Font.GothamMedium,
     TextSize = 10,
     TextColor3 = THEME.subtext,
     TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "Parry ON  •  Counter ON  •  P:0 C:0",
+    Text = "Parry ON   Counter ON   P:0 C:0",
     Parent = titleBar,
 })
-
--- Faixa de destaque na base do cabeçalho (dá um acabamento mais bonito)
+do
+    local pill = new("Frame", {
+        Position = UDim2.new(1, -156, 0, 15),
+        Size = UDim2.new(0, 78, 0, 28),
+        BackgroundColor3 = THEME.panel2,
+        BorderSizePixel = 0,
+        Parent = titleBar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = pill
+    local dot = new("Frame", {
+        Position = UDim2.new(0, 10, 0.5, -4),
+        Size = UDim2.new(0, 8, 0, 8),
+        BackgroundColor3 = THEME.subtext,
+        BorderSizePixel = 0,
+        Parent = pill,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = dot
+    local plbl = new("TextLabel", {
+        Position = UDim2.new(0, 24, 0, 0),
+        Size = UDim2.new(1, -30, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "ON",
+        Parent = pill,
+    })
+    state.ui.pill = pill
+    state.ui.pillDot = dot
+    state.ui.pillLbl = plbl
+end
+minBtn = new("TextButton", {
+    Position = UDim2.new(1, -68, 0, 16),
+    Size = UDim2.new(0, 26, 0, 26),
+    BackgroundColor3 = THEME.panel2,
+    AutoButtonColor = true,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 16,
+    TextColor3 = THEME.text,
+    Text = "-",
+    Parent = titleBar,
+})
+new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = minBtn
+new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = minBtn
+do
+    local closeBtn = new("TextButton", {
+        Position = UDim2.new(1, -36, 0, 16),
+        Size = UDim2.new(0, 26, 0, 26),
+        BackgroundColor3 = THEME.panel2,
+        AutoButtonColor = true,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 15,
+        TextColor3 = THEME.text,
+        Text = "×",
+        Parent = titleBar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = closeBtn
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = closeBtn
+    state.ui.closeBtn = closeBtn
+end
 new("Frame", {
     Name = "AccentStrip",
     Position = UDim2.new(0, 0, 1, -2),
@@ -6016,45 +6086,60 @@ new("Frame", {
     Parent = titleBar,
 })
 
-local minBtn = new("TextButton", {
-    Position = UDim2.new(1, -38, 0, 14),
-    Size = UDim2.new(0, 26, 0, 26),
-    BackgroundColor3 = THEME.panel2,
-    AutoButtonColor = true,
-    BorderSizePixel = 0,
-    Font = Enum.Font.GothamBold,
-    TextSize = 16,
-    TextColor3 = THEME.text,
-    Text = "–",
-    Parent = titleBar,
-})
-new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = minBtn
-new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = minBtn
-
-local tabDefs = {
-    { id = "parry",    label = "PARRY" },
-    { id = "counter",  label = "COUNTER" },
-    { id = "breaker",  label = "AP BREAK" },
-    { id = "custom",   label = "CUSTOM" },
-    { id = "settings", label = "SETTINGS" },
-}
-
-local tabBar = new("Frame", {
-    Name = "TabBar",
-    Position = UDim2.new(0, 0, 0, 54),
-    Size = UDim2.new(1, 0, 0, 36),
-    BackgroundColor3 = THEME.header,
-    BorderSizePixel = 0,
-    Parent = main,
-})
+-- ------------------------- Banner de status (topo do conteúdo) -----
+do
+    local banner = new("Frame", {
+        Name = "StatusBanner",
+        Position = UDim2.new(0, 158, 0, 66),
+        Size = UDim2.new(0, 494, 0, 34),
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = banner
+    local bdot = new("Frame", {
+        Position = UDim2.new(0, 12, 0.5, -4),
+        Size = UDim2.new(0, 8, 0, 8),
+        BackgroundColor3 = THEME.off,
+        BorderSizePixel = 0,
+        Parent = banner,
+    })
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = bdot
+    local blbl = new("TextLabel", {
+        Position = UDim2.new(0, 28, 0, 0),
+        Size = UDim2.new(1, -180, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "AUTO PARRY DESLIGADO",
+        Parent = banner,
+    })
+    local bright = new("TextLabel", {
+        Position = UDim2.new(1, -170, 0, 0),
+        Size = UDim2.new(0, 158, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 10,
+        TextColor3 = THEME.subtext,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "",
+        Parent = banner,
+    })
+    state.ui.banner = banner
+    state.ui.bannerDot = bdot
+    state.ui.bannerLbl = blbl
+    state.ui.bannerR = bright
+end
 
 local scroll = new("ScrollingFrame", {
     Name = "Scroll",
-    Position = UDim2.new(0, 0, 0, 90),
-    Size = UDim2.new(1, 0, 1, -90),
+    Position = UDim2.new(0, 158, 0, 106),
+    Size = UDim2.new(0, 494, 0, 408),
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
-    ScrollBarThickness = 3,
+    ScrollBarThickness = 4,
     ScrollBarImageColor3 = THEME.track,
     CanvasSize = UDim2.new(0, 0, 0, 0),
     Parent = main,
@@ -6086,10 +6171,18 @@ local function addPage(id, label)
 end
 
 refreshTabStyles = function()
-    for tid, btn in pairs(tabButtons) do
+    for tid, it in pairs(tabButtons) do
         local active = (tid == activePageId)
-        btn.BackgroundColor3 = active and THEME.accent or THEME.panel
-        btn.TextColor3 = active and THEME.onAccent or THEME.subtext
+        if it.btn then
+            it.btn.BackgroundColor3 = active and THEME.panel2 or THEME.panel
+            it.indicator.Visible = active
+            it.iconBox.BackgroundColor3 = active and THEME.accent or THEME.panel2
+            it.iconTxt.TextColor3 = active and THEME.onAccent or THEME.subtext
+            it.lbl.TextColor3 = active and THEME.text or THEME.subtext
+        else
+            it.BackgroundColor3 = active and THEME.accent or THEME.panel
+            it.TextColor3 = active and THEME.onAccent or THEME.subtext
+        end
     end
 end
 
@@ -6110,33 +6203,202 @@ local function selectPage(id)
     refreshTabStyles()
 end
 
+-- ------------------------- Navegação lateral (sidebar) -------------
+tabDefs = {
+    { id = "parry",    label = "PARRY",    icon = "◉" },
+    { id = "counter",  label = "COUNTER",  icon = "✦" },
+    { id = "breaker",  label = "AP BREAK", icon = "◆" },
+    { id = "custom",   label = "CUSTOM",   icon = "★" },
+    { id = "settings", label = "SETTINGS", icon = "⚙" },
+}
+
+tabBar = new("Frame", {
+    Name = "Sidebar",
+    Position = UDim2.new(0, 0, 0, 58),
+    Size = UDim2.new(0, 150, 0, 458),
+    BackgroundColor3 = THEME.bg,
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Parent = main,
+})
+
 do
-    local margin = 8
+    new("TextLabel", {
+        Position = UDim2.new(0, 12, 0, 6),
+        Size = UDim2.new(1, -20, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextColor3 = THEME.subtext,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "NAVEGAÇÃO",
+        Parent = tabBar,
+    })
+    local itemH = 34
     local gap = 4
-    local n = #tabDefs
-    local w = (336 - margin * 2 - gap * (n - 1)) / n
+    local startY = 26
     for i, def in ipairs(tabDefs) do
         local btn = new("TextButton", {
-            Position = UDim2.new(0, margin + (i - 1) * (w + gap), 0, 5),
-            Size = UDim2.new(0, w, 0, 26),
+            Position = UDim2.new(0, 8, 0, startY + (i - 1) * (itemH + gap)),
+            Size = UDim2.new(0, 134, 0, itemH),
             BackgroundColor3 = THEME.panel,
-            AutoButtonColor = true,
+            AutoButtonColor = false,
             BorderSizePixel = 0,
-            Font = Enum.Font.GothamBold,
-            TextSize = 9,
-            TextColor3 = THEME.subtext,
-            Text = def.label,
+            Text = "",
             Parent = tabBar,
         })
-        new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
+        new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = btn
+        local indicator = new("Frame", {
+            Position = UDim2.new(0, 0, 0.5, -10),
+            Size = UDim2.new(0, 3, 0, 20),
+            BackgroundColor3 = THEME.accent,
+            BorderSizePixel = 0,
+            Visible = false,
+            Parent = btn,
+        })
+        new("UICorner", { CornerRadius = UDim.new(1, 0) }).Parent = indicator
+        local iconBox = new("Frame", {
+            Position = UDim2.new(0, 10, 0.5, -10),
+            Size = UDim2.new(0, 20, 0, 20),
+            BackgroundColor3 = THEME.panel2,
+            BorderSizePixel = 0,
+            Parent = btn,
+        })
+        new("UICorner", { CornerRadius = UDim.new(0, 6) }).Parent = iconBox
+        local iconTxt = new("TextLabel", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = THEME.subtext,
+            Text = def.icon,
+            Parent = iconBox,
+        })
+        local lbl = new("TextLabel", {
+            Position = UDim2.new(0, 38, 0, 0),
+            Size = UDim2.new(1, -44, 1, 0),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = THEME.subtext,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = def.label,
+            Parent = btn,
+        })
         btn.MouseButton1Click:Connect(function()
             selectPage(def.id)
         end)
-        tabButtons[def.id] = btn
+        tabButtons[def.id] = {
+            btn = btn,
+            indicator = indicator,
+            iconBox = iconBox,
+            iconTxt = iconTxt,
+            lbl = lbl,
+        }
     end
     refreshTabStyles()
 end
 
+-- ------------------------- Card RESUMO (rodapé da sidebar) ---------
+do
+    local card = new("Frame", {
+        Name = "Resumo",
+        Position = UDim2.new(0, 8, 0, 340),
+        Size = UDim2.new(0, 134, 0, 108),
+        BackgroundColor3 = THEME.panel,
+        BorderSizePixel = 0,
+        Parent = tabBar,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = card
+    new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = card
+    new("TextLabel", {
+        Position = UDim2.new(0, 10, 0, 6),
+        Size = UDim2.new(1, -16, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextColor3 = THEME.accent,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "RESUMO",
+        Parent = card,
+    })
+    local rowsDef = {
+        { key = "ping", label = "ping" },
+        { key = "parry", label = "parry" },
+        { key = "counter", label = "counter" },
+        { key = "r", label = "virada R" },
+    }
+    state.ui.resumo = {}
+    for i, rd in ipairs(rowsDef) do
+        local y = 24 + (i - 1) * 19
+        new("TextLabel", {
+            Position = UDim2.new(0, 10, 0, y),
+            Size = UDim2.new(0, 70, 0, 16),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 10,
+            TextColor3 = THEME.subtext,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Text = rd.label,
+            Parent = card,
+        })
+        local val = new("TextLabel", {
+            Position = UDim2.new(1, -74, 0, y),
+            Size = UDim2.new(0, 64, 0, 16),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = THEME.text,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            Text = "-",
+            Parent = card,
+        })
+        state.ui.resumo[rd.key] = val
+    end
+end
+
+-- ------------------------- Rodapé (status bar) ---------------------
+do
+    local footer = new("Frame", {
+        Name = "Footer",
+        Position = UDim2.new(0, 0, 0, 516),
+        Size = UDim2.new(1, 0, 0, 24),
+        BackgroundColor3 = THEME.header,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 10) }).Parent = footer
+    new("Frame", {
+        Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = THEME.stroke,
+        BorderSizePixel = 0,
+        Parent = footer,
+    })
+    new("TextLabel", {
+        Position = UDim2.new(0, 12, 0, 0),
+        Size = UDim2.new(1, -260, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 9,
+        TextColor3 = THEME.subtext,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "RShift: mostrar/ocultar  ·  F6: tudo  ·  F7: parry  ·  F8: counter  ·  -: minimizar",
+        Parent = footer,
+    })
+    local fr = new("TextLabel", {
+        Position = UDim2.new(1, -248, 0, 0),
+        Size = UDim2.new(0, 236, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextColor3 = THEME.accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = "Auto R: aguardando R",
+        Parent = footer,
+    })
+    state.ui.footR = fr
+end
 local function place(row, h)
     row.Size = UDim2.new(1, -20, 0, h)
     row.Position = UDim2.new(0, 10, 0, currentPage.cursor)
@@ -6145,16 +6407,39 @@ local function place(row, h)
 end
 
 local function addSection(text)
-    local lbl = new("TextLabel", {
+    local row = new("Frame", {
         BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextColor3 = THEME.accent,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = text,
         Parent = currentPage.frame,
     })
-    place(lbl, 20)
+    place(row, 26)
+    local ico = new("Frame", {
+        Position = UDim2.new(0, 0, 0.5, -10),
+        Size = UDim2.new(0, 20, 0, 20),
+        BackgroundColor3 = THEME.accent,
+        BorderSizePixel = 0,
+        Parent = row,
+    })
+    new("UICorner", { CornerRadius = UDim.new(0, 6) }).Parent = ico
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBlack,
+        TextSize = 11,
+        TextColor3 = THEME.onAccent,
+        Text = "◆",
+        Parent = ico,
+    })
+    new("TextLabel", {
+        Position = UDim2.new(0, 28, 0, 0),
+        Size = UDim2.new(1, -28, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+        Parent = row,
+    })
     currentPage.cursor = currentPage.cursor + 2
 end
 
@@ -7020,6 +7305,12 @@ minBtn.MouseButton1Click:Connect(function()
     minimizeToIcon()
 end)
 
+if state.ui and state.ui.closeBtn then
+    state.ui.closeBtn.MouseButton1Click:Connect(function()
+        setMenuVisible(false)
+    end)
+end
+
 floatBtn.MouseButton1Click:Connect(function()
     setMenuVisible(true)
 end)
@@ -7117,6 +7408,39 @@ task.spawn(function()
                 state.parries or 0,
                 state.counters or 0
             )
+            if state.ui then
+                local anyOn = CONFIG.AutoParry or CONFIG.AutoCounter or CONFIG.AutoFaceR or CONFIG.APBreaker
+                if state.ui.pill then
+                    state.ui.pill.BackgroundColor3 = anyOn and Color3.fromRGB(32, 132, 82) or THEME.panel2
+                    state.ui.pillDot.BackgroundColor3 = anyOn and Color3.fromRGB(110, 240, 165) or THEME.off
+                    state.ui.pillLbl.Text = anyOn and "ON" or "OFF"
+                end
+                if state.ui.banner then
+                    local on = CONFIG.AutoParry
+                    state.ui.banner.BackgroundColor3 = on and Color3.fromRGB(24, 92, 58) or THEME.panel
+                    state.ui.bannerDot.BackgroundColor3 = on and Color3.fromRGB(110, 240, 165) or THEME.off
+                    state.ui.bannerLbl.Text = on and "AUTO PARRY LIGADO" or "AUTO PARRY DESLIGADO"
+                    state.ui.bannerR.Text = string.format("Parry %s • Counter %s • APB %s",
+                        CONFIG.AutoParry and "ON" or "OFF",
+                        CONFIG.AutoCounter and "ON" or "OFF",
+                        CONFIG.APBreaker and "ON" or "OFF")
+                end
+                if state.ui.resumo then
+                    local r = state.ui.resumo
+                    local okP, pv = pcall(getPing)
+                    local ms = (okP and type(pv) == "number") and math.floor(pv * 1000 + 0.5) or 0
+                    if r.ping then r.ping.Text = tostring(ms) .. " ms" end
+                    if r.parry then r.parry.Text = tostring(state.parries or 0) end
+                    if r.counter then r.counter.Text = tostring(state.counters or 0) end
+                    if r.r then r.r.Text = CONFIG.AutoFaceR and "ON" or "OFF" end
+                end
+                if state.ui.footR and autoFace and autoFace.getStatus then
+                    local okS, st = pcall(autoFace.getStatus)
+                    if okS and type(st) == "string" then
+                        state.ui.footR.Text = st
+                    end
+                end
+            end
             if refreshAPBStatus then
                 refreshAPBStatus()
             end
