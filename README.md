@@ -1345,7 +1345,7 @@ local CONFIG = {
     HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 a 720: acima de 360 dá volta completa)
     HeavyTurnSide = "dir",     -- "esq" ou "dir": para que lado vira no aperto
     HeavyPullDelayMs = 120,    -- atraso (ms) de reserva depois do R para começar a puxar de volta (quando o hit ainda não é conhecido)
-    HeavyPullMs = 550,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
+    HeavyPullMs = 800,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
     HeavyPullStuds = 3,        -- distância máx. (studs) que avança/puxa até o oponente
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
@@ -1356,7 +1356,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 5,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 6,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1521,7 +1521,18 @@ do
         CONFIG.HeavyPullMs = 550
         CONFIG.HeavyPullStuds = 3
     end
-    CONFIG.AutoFaceCfgV = 5
+    if faceCfgV < 6 then
+        -- Volta mais lenta: preset com puxão de 800ms (linear, sem pico).
+        CONFIG.AutoFaceR = true
+        CONFIG.AutoFaceRange = 16
+        CONFIG.HeavyTurnDeg = 90
+        CONFIG.HeavyTurnSide = "dir"
+        CONFIG.AutoFaceSmoothMs = 200
+        CONFIG.HeavyPullDelayMs = 120
+        CONFIG.HeavyPullMs = 800
+        CONFIG.HeavyPullStuds = 3
+    end
+    CONFIG.AutoFaceCfgV = 6
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3801,7 +3812,7 @@ local function driveStep()
             local enemyYaw = d.enemyYaw
             local offset = getHeavyTurnOffset()
             local delay = math.clamp((tonumber(CONFIG.HeavyPullDelayMs) or 120) / 1000, 0, 0.5)
-            local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 550) / 1000, 0.03, 2.0)
+            local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 800) / 1000, 0.03, 3.0)
             local spinGoal = enemyYaw + offset
             if math.abs(offset) < 1e-4 then
                 d.spinDone = true
@@ -3835,7 +3846,7 @@ local function driveStep()
             local pullingNow = (now >= pullStart and now < pullEnd)
             if pullingNow then
                 local p = math.clamp((now - pullStart) / pullMs, 0, 1)
-                local e = p * p * (3 - 2 * p)
+                local e = p -- linear: velocidade constante e mais lenta no meio
                 goal = enemyYaw + offset * (1 - e)
             elseif now < pullStart then
                 goal = spinGoal
@@ -7111,9 +7122,9 @@ end)
 addSlider("Atraso para puxar de volta (ms)", 0, 500, 5, 0, " ms",
     function() return CONFIG.HeavyPullDelayMs end,
     function(v) CONFIG.HeavyPullDelayMs = math.clamp(math.floor(v + 0.5), 0, 500) end)
-addSlider("Tempo do puxão de volta (ms)", 30, 2000, 10, 0, " ms",
+addSlider("Tempo do puxão de volta (ms)", 30, 3000, 10, 0, " ms",
     function() return CONFIG.HeavyPullMs end,
-    function(v) CONFIG.HeavyPullMs = math.clamp(math.floor(v + 0.5), 30, 2000) end)
+    function(v) CONFIG.HeavyPullMs = math.clamp(math.floor(v + 0.5), 30, 3000) end)
 addSlider("Força do puxão (studs)", 0, 12, 1, 0, " studs",
     function() return CONFIG.HeavyPullStuds end,
     function(v) CONFIG.HeavyPullStuds = math.clamp(math.floor(v + 0.5), 0, 12) end)
