@@ -17,6 +17,16 @@
                      o R, gira a câmera até o ângulo configurado (30° a
                      360°) e volta, com velocidade de ida e de volta
                      ajustáveis (aba COUNTER > Câmera no Counter).
+   * VIRADA AUTOMÁTICA NO R (opcional, aba COUNTER) -> ao apertar R
+                     (M2/Heavy), vira o personagem na hora para o inimigo
+                     válido mais próximo em alcance (define a direção do
+                     avanço e do hitbox do R) e, no instante previsto de
+                     cada hit, corrige a direção suavemente para o inimigo
+                     válido mais próximo. Usa o próprio M2.OnM2Activated()
+                     do jogo e os eventos reais (StyleCritWindup,
+                     CombatM2Swing, CombatM2Response); não mexe na câmera
+                     nem em outras teclas. Config: AutoFaceR, AutoFaceRange,
+                     AutoFaceSmoothMs.
 
   FOV (campo de visão):
    * ParryFOV e CounterFOV vão de 30 a 360 graus (direção da câmera).
@@ -1310,6 +1320,11 @@ local CONFIG = {
     CounterCamSpinBackSpeed = 360, -- velocidade máxima da volta (graus por segundo)
     CounterCamSpinLeft = false,    -- true = gira para a esquerda; false = gira para a direita
     CounterCamReturnLeadMs = 0,    -- ms antes do hit para a câmera já estar de volta ao ponto original
+
+    -- ----- VIRADA AUTOMÁTICA NO R (M2 / Heavy) -----
+    AutoFaceR = true,          -- liga/desliga: vira o personagem no R (início) e corrige no instante do hit
+    AutoFaceRange = 12,        -- distância máx. (studs) para escolher o inimigo válido mais próximo
+    AutoFaceSmoothMs = 90,     -- duração (ms) da correção suave que termina exatamente no hit (0 = instantânea)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -2902,6 +2917,717 @@ local function tryFireCounter()
     log(string.format("AUTO COUNTER tentativa %d via %s", state.counterAttempts, how))
 end
 
+-- ===================== VIRADA AUTOMÁTICA NO R (M2) =================
+-- Fluxo real do R (M2/Heavy) no jogo:
+--   1) Qualquer input do R (tecla Heavy/R, gamepad ou botão touch) chama
+--      M2.OnM2Activated(). Lá dentro, ApplyM2StepForward() usa o
+--      HRP.CFrame.LookVector para o avanço e startCrit() agenda o hitbox em
+--      max(windup, floor) (ou nos delays de M2MultiHitDelays).
+--   2) O servidor responde com CombatM2Swing(speed, isSwing, canceled) e
+--      transmite StyleCritWindup(name, preSpeed, postSpeed, remapClip).
+--   3) O hit real acontece no servidor em (início + windup); o resultado
+--      volta em M2Hit/M2Blocked/M2GuardBroken e StyleCritImpact.
+-- O hook fica em volta de M2.OnM2Activated (mesma função chamada por todos
+-- os inputs): antes de chamar o original, giramos o HRP na hora para o
+-- inimigo válido mais próximo (define a direção do avanço e do hitbox);
+-- depois que startCrit confirma (CritBusyUntil mudou), agendamos a correção
+-- suave que termina exatamente no instante previsto de cada hit. Nada aqui
+-- mexe na câmera, em outras teclas ou em atributos do jogo.
+-- Fica dentro de uma função própria para não estourar o limite de locals do
+-- CVHubMain; para fora só expomos a tabela autoFace (1 local).
+local autoFace = (function()
+local AUTO_FACE_BIND = "GakuranAutoCombat_AutoFaceR"
+local aimTween = {
+    active = false,
+    token = 0,
+    char = nil,
+    baseRot = nil,
+    startAt = 0,
+    deadline = 0,
+    dur = 0,
+}
+
+local ownSwing = {
+    active = false,
+    token = 0,
+    pressAt = 0,
+    char = nil,
+    hitTimes = {},
+    speed = nil,
+    source = "",
+}
+
+local function wrapAngleRad(a)
+    return (a + math.pi) % (2 * math.pi) - math.pi
+end
+
+local function flatUnit(v)
+    local flat = Vector3.new(v.X, 0, v.Z)
+    if flat.Magnitude < 1e-4 then
+        return nil
+    end
+    return flat.Unit
+end
+
+local function lookYaw(look)
+    return math.atan2(-look.X, -look.Z)
+end
+
+local function rotateHRPYaw(hrp, delta)
+    if not hrp or type(delta) ~= "number" or math.abs(delta) < 1e-5 then
+        return
+    end
+    local pos = hrp.Position
+    local rot = hrp.CFrame - pos
+    hrp.CFrame = CFrame.new(pos) * CFrame.Angles(0, delta, 0) * rot
+end
+
+local function isAutoFaceValidTarget(model, localChar)
+    if not model or model == localChar then
+        return false
+    end
+    if not model:IsA("Model") or not model.Parent or not model:IsDescendantOf(Workspace) then
+        return false
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then
+        return false
+    end
+    if model:GetAttribute("Ragdoll") == true or model:GetAttribute("Downed") == true then
+        return false
+    end
+    return getHRP(model) ~= nil
+end
+
+local function findNearestAutoFaceTarget(char, range)
+    local hrp = getHRP(char)
+    if not hrp then
+        return nil, nil
+    end
+    local best, bestDist = nil, nil
+    local myPos = hrp.Position
+    local list = Players:GetPlayers()
+    for i = 1, #list do
+        local plr = list[i]
+        if plr ~= LocalPlayer then
+            local m = plr.Character
+            if isAutoFaceValidTarget(m, char) then
+                local thrp = getHRP(m)
+                local d = (thrp.Position - myPos).Magnitude
+                if d <= range and (not bestDist or d < bestDist) then
+                    best = m
+                    bestDist = d
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function getAutoFaceRange()
+    return math.clamp(tonumber(CONFIG.AutoFaceRange) or 12, 1, 100)
+end
+
+local function getAutoFaceSmoothSec()
+    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 90) / 1000, 0, 0.3)
+end
+
+local function stopAimTween()
+    local tw = aimTween
+    tw.token = tw.token + 1
+    if tw.active then
+        tw.active = false
+        pcall(function()
+            RunService:UnbindFromRenderStep(AUTO_FACE_BIND)
+        end)
+    end
+    tw.char = nil
+    tw.baseRot = nil
+end
+
+-- Gira na hora (usado no instante do R, antes do original rodar, para o
+-- ApplyM2StepForward/startCrit já usarem a direção certa).
+local function aimAtNearestNow(char, reason)
+    if not CONFIG.AutoFaceR or not char then
+        return false
+    end
+    local hrp = getHRP(char)
+    if not hrp then
+        return false
+    end
+    local target, dist = findNearestAutoFaceTarget(char, getAutoFaceRange())
+    if not target then
+        return false
+    end
+    local thrp = getHRP(target)
+    if not thrp then
+        return false
+    end
+    local curLook = flatUnit(hrp.CFrame.LookVector)
+    local toFlat = flatUnit(thrp.Position - hrp.Position)
+    if not curLook or not toFlat then
+        return false
+    end
+    local delta = wrapAngleRad(lookYaw(toFlat) - lookYaw(curLook))
+    if math.abs(delta) < math.rad(2) then
+        return true
+    end
+    rotateHRPYaw(hrp, delta)
+    log(string.format("Auto R: virada (%s) para %s | %.0f° | %.1f studs",
+        tostring(reason or "R"), target.Name, math.deg(math.abs(delta)), dist or 0))
+    return true
+end
+
+local function aimTweenStep()
+    local tw = aimTween
+    if not tw.active then
+        return
+    end
+    if not CONFIG.AutoFaceR then
+        stopAimTween()
+        return
+    end
+    local now = os.clock()
+    if now < tw.startAt then
+        return
+    end
+    local char = tw.char
+    local lc = getLocalChar()
+    if not char or char ~= lc or not char.Parent then
+        stopAimTween()
+        return
+    end
+    local hrp = getHRP(char)
+    if not hrp then
+        stopAimTween()
+        return
+    end
+    local target = findNearestAutoFaceTarget(char, getAutoFaceRange())
+    if not target then
+        -- Sem inimigo válido em alcance: não puxa a direção para ninguém.
+        if now >= tw.deadline then
+            stopAimTween()
+        end
+        return
+    end
+    local thrp = getHRP(target)
+    if not thrp then
+        if now >= tw.deadline then
+            stopAimTween()
+        end
+        return
+    end
+    local toFlat = flatUnit(thrp.Position - hrp.Position)
+    local baseLook = flatUnit(tw.baseRot.LookVector)
+    if not toFlat or not baseLook then
+        if now >= tw.deadline then
+            stopAimTween()
+        end
+        return
+    end
+    local totalDelta = wrapAngleRad(lookYaw(toFlat) - lookYaw(baseLook))
+    local p = 1
+    local span = tw.deadline - tw.startAt
+    if tw.dur > 0.001 and span > 0.001 then
+        p = math.clamp((now - tw.startAt) / span, 0, 1)
+    end
+    local ease = 1 - (1 - p) * (1 - p) -- ease-out: termina exatamente no hit
+    local applied = totalDelta * ease
+    local pos = hrp.Position
+    hrp.CFrame = CFrame.new(pos) * CFrame.Angles(0, applied, 0) * tw.baseRot
+    if now >= tw.deadline then
+        -- Garante a direção exata no instante do hit.
+        local curLook = flatUnit(hrp.CFrame.LookVector)
+        if curLook then
+            local rem = wrapAngleRad(lookYaw(toFlat) - lookYaw(curLook))
+            rotateHRPYaw(hrp, rem)
+        end
+        local ang = math.deg(math.abs(totalDelta))
+        if ang >= 2 then
+            log(string.format("Auto R: ajuste no hit para %s | %.0f°", target.Name, ang))
+        end
+        stopAimTween()
+    end
+end
+
+local function startHitAimTween(char, deadline, smoothSec)
+    if not CONFIG.AutoFaceR or not char then
+        return
+    end
+    local hrp = getHRP(char)
+    if not hrp then
+        return
+    end
+    local now = os.clock()
+    local smooth = math.clamp(tonumber(smoothSec) or 0, 0, 0.3)
+    if deadline - now <= 0.002 then
+        -- Já é o instante do hit (ou passou por pouco): aplica agora.
+        stopAimTween()
+        aimAtNearestNow(char, "hit")
+        return
+    end
+    local tw = aimTween
+    if tw.active and now < tw.deadline - 0.002 then
+        -- Deixa o hit anterior terminar antes de começar o próximo.
+        local wait = math.max(0, tw.deadline - now)
+        task.delay(wait, function()
+            if CONFIG.AutoFaceR then
+                startHitAimTween(char, deadline, smoothSec)
+            end
+        end)
+        return
+    end
+    local dur = math.min(smooth, deadline - now)
+    if dur < 0.012 then
+        dur = 0
+    end
+    tw.token = tw.token + 1
+    tw.active = true
+    tw.char = char
+    tw.baseRot = hrp.CFrame - hrp.Position
+    tw.startAt = deadline - dur
+    tw.deadline = deadline
+    tw.dur = dur
+    RunService:BindToRenderStep(AUTO_FACE_BIND, Enum.RenderPriority.Character.Value + 1, aimTweenStep)
+end
+
+-- Mesmos cálculos do startCrit() do M2.lua, a partir do CombatConfig do jogo:
+--   windup = GetScaledHitboxDelay(delay, speed)
+--   floor  = CritWindupFloor(style, M2.MinWindup, speed)
+--   extra  = max(0, floor - windup)
+--   hit(s) = extra + GetScaledHitboxDelay(delay_i, speed)
+local function getOwnM2HitOffsets(char, speedHint)
+    local CC = getCombatConfig()
+    local style = getStyleKey(char)
+    local configKey = style
+    local awakened = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
+        "modCombatAwakenedUtils", { "Shared", "Utils", "CombatAwakenedUtils" })
+    if awakened and type(awakened.ConfigKey) == "function" then
+        local ok, key = pcall(awakened.ConfigKey, char, style)
+        if ok and type(key) == "string" and key ~= "" then
+            configKey = key
+        end
+    end
+    local speed = tonumber(speedHint)
+    if not speed or speed <= 0 then
+        speed = 1
+        local CU = getCombatUtils()
+        if CU and type(CU.GetCharacterAttackSpeedMultiplier) == "function" then
+            local ok, v = pcall(CU.GetCharacterAttackSpeedMultiplier, char)
+            if ok and type(v) == "number" and v > 0 then
+                speed = v
+            end
+        end
+        if CC and type(CC.CapStyleM2HeightSpeed) == "function" then
+            local ok, v = pcall(CC.CapStyleM2HeightSpeed, configKey, speed)
+            if ok and type(v) == "number" and v > 0 then
+                speed = v
+            end
+        end
+        if CC and type(CC.GetStyleNumber) == "function" then
+            local ok, v = pcall(CC.GetStyleNumber, configKey, "M2SwingSpeed", 1)
+            if ok and type(v) == "number" and v > 0 then
+                speed = speed * v
+            end
+        end
+    end
+    speed = math.max(0.05, speed)
+    local delay = nil
+    if CC and type(CC.GetStyleM2HitboxDelay) == "function" then
+        local variantId = nil
+        local step = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
+            "modCombatStepUtils", { "Shared", "Utils", "CombatStepUtils" })
+        if step and type(step.ResolveM2VariantId) == "function" then
+            local ok, v = pcall(step.ResolveM2VariantId, style, char)
+            if ok and type(v) == "string" then
+                variantId = v
+            end
+        end
+        local hakariDouble = (style == "hakari" and char:GetAttribute("HakariM2DoubleWindow") == true)
+        local ok, v = pcall(CC.GetStyleM2HitboxDelay, configKey, hakariDouble, variantId)
+        if ok and type(v) == "number" then
+            delay = v
+        end
+    end
+    if not delay then
+        delay = (CC and type(CC.M2) == "table" and tonumber(CC.M2.DefaultHitboxDelay)) or 0.3
+    end
+    local windup = nil
+    if CC and type(CC.GetScaledHitboxDelay) == "function" then
+        local ok, v = pcall(CC.GetScaledHitboxDelay, delay, speed)
+        if ok and type(v) == "number" then
+            windup = v
+        end
+    end
+    if not windup then
+        windup = (delay + 0.012) / speed
+    end
+    local floor = 0
+    if CC and type(CC.M2) == "table" and type(CC.M2.MinWindup) == "number" then
+        floor = CC.M2.MinWindup
+    end
+    local tuning = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
+        "modBalance1212Tuning", { "Shared", "Config", "Balance1212Tuning" })
+    if tuning and type(tuning.CritWindupFloor) == "function" then
+        local ok, v = pcall(tuning.CritWindupFloor, style, floor, speed)
+        if ok and type(v) == "number" and v > 0 then
+            floor = v
+        end
+    end
+    -- startCrit usa WaningMoon.ClientFloor no hikaken quando o configKey difere
+    -- do estilo base (mesmo bloco do M2.lua).
+    if style == "hikaken" and configKey ~= style then
+        local perksMod = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
+            "modV2PerksConfig", { "Shared", "Config", "V2PerksConfig" })
+        local perks = nil
+        if perksMod and type(perksMod.ForStyle) == "function" then
+            local ok, v = pcall(perksMod.ForStyle, style)
+            if ok and type(v) == "table" then
+                perks = v
+            end
+        end
+        local wm = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
+            "modWaningMoon", { "Shared", "Utils", "WaningMoon" })
+        if wm and type(wm.ClientFloor) == "function" then
+            local mult = perks and perks.WindupSpeedMultiplier or nil
+            local ok, v = pcall(wm.ClientFloor, char, floor, mult, serverNow())
+            if ok and type(v) == "number" and v > 0 then
+                floor = v
+            end
+        end
+    end
+    local extra = math.max(0, floor - windup)
+    local offsets = {}
+    local multi = nil
+    if CC and type(CC.GetStyleM2MultiHitDelays) == "function" then
+        local boxingSingle = (style == "boxing" and configKey == style)
+        if not boxingSingle then
+            local ok, v = pcall(CC.GetStyleM2MultiHitDelays, configKey)
+            if ok and type(v) == "table" and #v >= 2 then
+                multi = v
+            end
+        end
+    end
+    if multi then
+        for i = 1, #multi do
+            local d = tonumber(multi[i]) or 0
+            local s = nil
+            if CC and type(CC.GetScaledHitboxDelay) == "function" then
+                local ok, v = pcall(CC.GetScaledHitboxDelay, d, speed)
+                if ok and type(v) == "number" then
+                    s = v
+                end
+            end
+            if not s then
+                s = (d + 0.012) / speed
+            end
+            offsets[#offsets + 1] = extra + s
+        end
+    else
+        offsets[1] = math.max(windup, floor)
+    end
+    for i = 1, #offsets do
+        offsets[i] = math.clamp(offsets[i], 0.02, 3.0)
+    end
+    table.sort(offsets)
+    return offsets, speed
+end
+
+local function scheduleSelfHits(sw)
+    sw.token = sw.token + 1
+    local token = sw.token
+    local now = os.clock()
+    local smooth = getAutoFaceSmoothSec()
+    for i = 1, #sw.hitTimes do
+        local hitAt = sw.hitTimes[i]
+        if hitAt - now > -0.05 then
+            local wait = math.max(0, (hitAt - smooth) - now)
+            task.delay(wait, function()
+                if sw.token ~= token or not sw.active or not CONFIG.AutoFaceR then
+                    return
+                end
+                local char = getLocalChar()
+                if not char or char ~= sw.char then
+                    return
+                end
+                -- Se o jogo cancelou o golpe (ex.: Fire falhou/limpo o atributo),
+                -- não agenda correção para um hit que não vai existir.
+                if char:GetAttribute("CritBusyUntil") == nil then
+                    return
+                end
+                local now2 = os.clock()
+                if now2 > hitAt + 0.12 then
+                    return
+                end
+                local lead = math.clamp(hitAt - now2, 0, smooth)
+                startHitAimTween(char, hitAt, lead)
+            end)
+        end
+    end
+    local last = sw.hitTimes[#sw.hitTimes]
+    if last then
+        task.delay(math.max(0, (last - now) + 0.3), function()
+            if sw.token ~= token then
+                return
+            end
+            sw.active = false
+            sw.hitTimes = {}
+            sw.char = nil
+        end)
+    end
+end
+
+local function cancelSelfSwing(reason)
+    local sw = ownSwing
+    local wasActive = sw.active
+    sw.active = false
+    sw.token = sw.token + 1
+    sw.hitTimes = {}
+    sw.char = nil
+    stopAimTween()
+    if wasActive then
+        log(string.format("Auto R: rastreamento cancelado (%s)", tostring(reason or "")))
+    end
+end
+
+local function beginSelfSwing(char, pressAt, source, speedHint)
+    if not CONFIG.AutoFaceR or not char then
+        return
+    end
+    local offsets, speed = getOwnM2HitOffsets(char, speedHint)
+    if not offsets or #offsets == 0 then
+        return
+    end
+    local sw = ownSwing
+    sw.active = true
+    sw.pressAt = pressAt
+    sw.char = char
+    sw.source = tostring(source or "R")
+    sw.speed = speed
+    sw.hitTimes = {}
+    local parts = {}
+    for i = 1, #offsets do
+        sw.hitTimes[i] = pressAt + offsets[i]
+        parts[i] = string.format("%.3f", offsets[i])
+    end
+    scheduleSelfHits(sw)
+    log(string.format("Auto R: golpe iniciado (%s) | speed=%.2f | hits em %ss",
+        sw.source, speed or 1, table.concat(parts, ", ")))
+end
+
+local function rescheduleSelfSwingWithSpeed(speed, why)
+    local sw = ownSwing
+    if not sw.active or not CONFIG.AutoFaceR then
+        return
+    end
+    local char = getLocalChar()
+    if not char or char ~= sw.char then
+        return
+    end
+    local spd = tonumber(speed)
+    if not spd or spd <= 0 then
+        return
+    end
+    local offsets = getOwnM2HitOffsets(char, spd)
+    if not offsets or #offsets == 0 then
+        return
+    end
+    sw.speed = spd
+    sw.hitTimes = {}
+    local parts = {}
+    for i = 1, #offsets do
+        sw.hitTimes[i] = sw.pressAt + offsets[i]
+        parts[i] = string.format("%.3f", offsets[i])
+    end
+    scheduleSelfHits(sw)
+    log(string.format("Auto R: timing reajustado (%s) | speed=%.2f | hits em %ss",
+        tostring(why or "servidor"), spd, table.concat(parts, ", ")))
+end
+
+local function onOwnM2CritWindup(preSpeed, postSpeed, remapClip)
+    local spd = tonumber(postSpeed)
+    if not spd or spd <= 0 then
+        spd = tonumber(preSpeed)
+    end
+    if spd and spd > 0 then
+        rescheduleSelfSwingWithSpeed(spd, "StyleCritWindup")
+    end
+end
+
+local function onOwnM2ServerSwing(speed, isSwing, canceled)
+    local sw = ownSwing
+    if not sw.active then
+        return
+    end
+    if isSwing == true and canceled ~= true then
+        rescheduleSelfSwingWithSpeed(speed, "CombatM2Swing")
+    else
+        cancelSelfSwing("CombatM2Swing cancelado")
+    end
+end
+
+local function onOwnM2ServerResponse(code)
+    if tonumber(code) == 0 then
+        cancelSelfSwing("servidor recusou (Declined)")
+    end
+end
+
+local function onOwnM2HitEvent(kind, attackerName, victimName)
+    local sw = ownSwing
+    if not sw.active then
+        return
+    end
+    local myName = LocalPlayer.Name
+    local lc = getLocalChar()
+    if attackerName == myName or (lc and attackerName == lc.Name) then
+        local elapsed = (os.clock() - sw.pressAt) * 1000
+        log(string.format("Auto R: %s confirmado em %.0fms (alvo=%s)",
+            tostring(kind), elapsed, tostring(victimName)))
+    end
+end
+
+-- Mesmos portões do OnM2Activated/CombatInputReplication: só viramos o
+-- personagem quando o R realmente pode sair (não vira em stun/cooldown/etc.).
+local function canStartOwnM2(char)
+    if not char or not char.Parent then
+        return false
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then
+        return false
+    end
+    if char:GetAttribute("Equip") == false then
+        return false
+    end
+    if char:GetAttribute("SpecTimeSlowed") == true then
+        return false
+    end
+    if char:GetAttribute("NikoStance") == true then
+        return false
+    end
+    if char:GetAttribute("M2Cooldown") == true then
+        return false
+    end
+    local endsAt = tonumber(char:GetAttribute("M2CooldownEndsAt"))
+    if endsAt and endsAt > serverNow() then
+        return false
+    end
+    if char:GetAttribute("CombatAttacking") then
+        return false
+    end
+    local swingUntil = char:GetAttribute("SwingActiveUntil")
+    if typeof(swingUntil) == "number" and os.clock() < swingUntil then
+        return false
+    end
+    if char:GetAttribute("GuardBroken") == true then
+        return false
+    end
+    if char:GetAttribute("CantAnything") and not char:GetAttribute("CombatRecovery") then
+        return false
+    end
+    if char:GetAttribute("Stunned") == true then
+        return false
+    end
+    if char:GetAttribute("Ragdoll") == true or char:GetAttribute("Downed") == true then
+        return false
+    end
+    if char:GetAttribute("Blocking") == true then
+        return false
+    end
+    if char:GetAttribute("ParryAttackLockout") or char:GetAttribute("BlockAttackLockout") then
+        return false
+    end
+    if char:GetAttribute("GrappleWinnerStun") or char:GetAttribute("Grappling") == true then
+        return false
+    end
+    if char:GetAttribute("GrabSlamDefend") == true then
+        return false
+    end
+    if char:GetAttribute("Greenzone") == true or char:GetAttribute("RpCombatLocked") == true then
+        return false
+    end
+    return true
+end
+
+local m2OrigOnM2Activated = nil
+local m2AutoFaceHooked = false
+
+local function installM2AutoFaceHook()
+    if m2AutoFaceHooked or not M2 or type(M2.OnM2Activated) ~= "function" then
+        return
+    end
+    m2OrigOnM2Activated = M2.OnM2Activated
+    local okAssign, err = pcall(function()
+        M2.OnM2Activated = function(...)
+            if not CONFIG.AutoFaceR then
+                return m2OrigOnM2Activated(...)
+            end
+            local char = getLocalChar()
+            local aimOk = char ~= nil and canStartOwnM2(char)
+            local prevBusy = char and char:GetAttribute("CritBusyUntil")
+            local pressAt = os.clock()
+            local prevRot = nil
+            local aimed = false
+            if aimOk then
+                stopAimTween()
+                local hrp = getHRP(char)
+                if hrp then
+                    prevRot = hrp.CFrame - hrp.Position
+                end
+                local okAim, res = pcall(aimAtNearestNow, char, "início do R")
+                aimed = okAim and res == true
+            end
+            local r1, r2, r3 = m2OrigOnM2Activated(...)
+            if aimOk and char == getLocalChar() then
+                local busyNow = char:GetAttribute("CritBusyUntil")
+                if typeof(busyNow) == "number" and busyNow ~= prevBusy then
+                    pcall(beginSelfSwing, char, pressAt, "R")
+                elseif aimed and prevRot then
+                    -- O R não saiu (gate interno do jogo): desfaz a virada para
+                    -- não deixar o personagem virado à toa sem golpe.
+                    local hrp = getHRP(char)
+                    if hrp then
+                        hrp.CFrame = CFrame.new(hrp.Position) * prevRot
+                    end
+                end
+            end
+            return r1, r2, r3
+        end
+    end)
+    if okAssign then
+        m2AutoFaceHooked = true
+        log("[Gakuran AC] Hook do R (M2) instalado para virada automática")
+    else
+        m2OrigOnM2Activated = nil
+        log("[Gakuran AC] Falha ao instalar hook do R:", err)
+    end
+end
+
+local function uninstallM2AutoFaceHook()
+    if not m2AutoFaceHooked or not M2 then
+        return
+    end
+    if m2OrigOnM2Activated then
+        pcall(function()
+            M2.OnM2Activated = m2OrigOnM2Activated
+        end)
+    end
+    m2OrigOnM2Activated = nil
+    m2AutoFaceHooked = false
+end
+
+installM2AutoFaceHook()
+
+return {
+    cancel = cancelSelfSwing,
+    onCritWindup = onOwnM2CritWindup,
+    onServerSwing = onOwnM2ServerSwing,
+    onServerResponse = onOwnM2ServerResponse,
+    onHitEvent = onOwnM2HitEvent,
+    uninstall = uninstallM2AutoFaceHook,
+}
+end)()
+
 -- ===================== DETECÇÃO DE GOLPES ==========================
 local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
     if not CONFIG.AutoParry or not CONFIG.ParryM1 then
@@ -2951,7 +3677,14 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     end
     local model = resolveCharacter(name)
     local lc = getLocalChar()
-    if not model or not lc or model == lc or not isAlive(model) then
+    if not model or not lc then
+        return
+    end
+    if model == lc then
+        autoFace.onCritWindup(preSpeed, postSpeed, remapClip)
+        return
+    end
+    if not isAlive(model) then
         return
     end
     local dist = getDistance(model, lc)
@@ -3224,6 +3957,22 @@ local function onNetEvent(eventName, ...)
     elseif eventName == "StyleCritWindup" then
         local name, preSpeed, postSpeed, remapClip = ...
         handleCritWindup(name, preSpeed, postSpeed, remapClip)
+
+    elseif eventName == "CombatM2Swing" then
+        local speed, isSwing, canceled = ...
+        autoFace.onServerSwing(speed, isSwing, canceled)
+
+    elseif eventName == "CombatM2Response" then
+        local code = ...
+        autoFace.onServerResponse(code)
+
+    elseif eventName == "StyleCritImpact" then
+        local attackerName, targetName = ...
+        autoFace.onHitEvent("StyleCritImpact", attackerName, targetName)
+
+    elseif eventName == "M2Hit" or eventName == "M2Blocked" or eventName == "M2GuardBroken" then
+        local attackerName, victimName = ...
+        autoFace.onHitEvent(eventName, attackerName, victimName)
 
     elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
         local attackerName, victimName = ...
@@ -3684,6 +4433,7 @@ end))
 
 track(LocalPlayer.CharacterAdded:Connect(function()
     state.hits = {}
+    autoFace.cancel("respawn")
     state.heldBlock = false
     state.blockReleaseAt = 0
     state.pendingCounterAt = nil
@@ -3787,12 +4537,25 @@ local function setAutoCounter(v)
     end
 end
 
+local function setAutoFaceR(v)
+    v = v and true or false
+    CONFIG.AutoFaceR = v
+    if not v then
+        autoFace.cancel("off")
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
 local function setAutoAll(v)
     v = v and true or false
     CONFIG.AutoParry = v
     CONFIG.AutoCounter = v
+    CONFIG.AutoFaceR = v
     if not v then
         stopCounterCamSpin()
+        autoFace.cancel("off")
         state.hits = {}
         state.pendingCounterAt = nil
         state.pendingCounterSrc = nil
@@ -4875,6 +5638,18 @@ end, function(v)
 end)
 addInfo("O giro acontece no instante em que o Auto Counter aperta o R: a câmera vai até o ângulo configurado (30° a 360°) e volta uma única vez, terminando no ponto exato de antes do R quando o golpe acerta. As velocidades são o máximo permitido: se o tempo até o hit for curto, o ângulo diminui em vez de acelerar.", 48)
 
+addSection("VIRADA AUTOMÁTICA NO R (M2)")
+addToggle("Virar automático no R (início + hit)", function()
+    return CONFIG.AutoFaceR
+end, setAutoFaceR)
+addSlider("Alcance do alvo (virada no R)", 4, 30, 1, 0, " studs",
+    function() return CONFIG.AutoFaceRange end,
+    function(v) CONFIG.AutoFaceRange = math.clamp(math.floor(v + 0.5), 4, 30) end)
+addSlider("Suavidade da correção no hit", 0, 250, 5, 0, " ms",
+    function() return CONFIG.AutoFaceSmoothMs end,
+    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 250) end)
+addInfo("Ao apertar R (M2/Heavy), o personagem vira na hora para o inimigo válido mais próximo dentro do alcance (isso define a direção do avanço e do hitbox). No instante previsto de cada hit, a direção é corrigida suavemente para o inimigo válido mais próximo em alcance, terminando exatamente no hit. Só considera jogadores vivos dentro do alcance; não mexe na câmera nem em outras teclas. 0 ms = correção instantânea no hit.", 58)
+
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
@@ -5256,6 +6031,8 @@ function api.Destroy()
     end
     stopAPBreaker()
     stopCounterCamSpin()
+    autoFace.cancel("unload")
+    autoFace.uninstall()
     for _, c in ipairs(conns) do
         pcall(function()
             c:Disconnect()
