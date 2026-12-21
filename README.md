@@ -17,27 +17,21 @@
                      o R, gira a câmera até o ângulo configurado (30° a
                      360°) e volta, com velocidade de ida e de volta
                      ajustáveis (aba COUNTER > Câmera no Counter).
-   * VIRADA NO R / M2 / HEAVY (opcional, aba COUNTER) -> usada em todo
-                     R/M2/Heavy enquanto ativa: manual (tecla, gamepad ou
-                     botão touch) e o R do Auto Counter. A cada R,
-                     vira o personagem pelos graus configurados (HeavyTurnDeg:
-                     0 = encara o inimigo, 90 = de lado, 180 = de costas) para
-                     o lado escolhido (HeavyTurnSide) e, depois do atraso
-                     configurado (HeavyPullDelayMs), puxa de volta para o
-                     oponente durante HeavyPullMs: gira até encarar o inimigo
-                     e avança a posição na direção dele (HeavyPullStuds). O
-                     personagem fica re-aplicando a rotação a cada frame
-                     durante o R para vencer o auto-rotate/shift-lock. Usa o
-                     M2.OnM2Activated() do jogo, o bind da tecla Heavy, o
-                     atributo CritBusyUntil e os eventos reais
-                     (StyleCritWindup, CombatM2Swing, CombatM2Response); não
-                     mexe na câmera nem em outras teclas.
+   * VIRADA DO R (tuneis no topo do arquivo): ao apertar R, desliga o
+                     Humanoid.AutoRotate e gira o HumanoidRootPart no eixo Y
+                     com velocidade máxima TURN_SPEED (graus/s, por frame com
+                     dt no RenderStepped, nunca instantâneo): vira SIDE_ANGLE
+                     graus para o lado do inimigo mais próximo, espera
+                     HIT_DELAY - RETURN_EARLY segundos e volta a encarar o
+                     inimigo recalculando o ângulo todo frame até o hit; no
+                     fim religa o AutoRotate. Tuneis: TURN_SPEED,
+                     SIDE_ANGLE, HIT_DELAY, RETURN_EARLY.
    * LOOK SPEED DO AUTO PARRY (aba PARRY) -> 0..100; na hora em que o Auto
                      Parry prensa o Block, puxa a mira (câmera) na direção do
                      agressor (0 = não puxa). Config: ParryLookSpeed.
    * FOCO EM UM ALVO (1V1, aba PARRY) -> escolhe uma pessoa (a mais próxima
                      da mira dentro do FOV/alcance) e só reage a ela: Auto
-                     Parry, Auto Counter e a virada/puxão do R ignoram quem
+                     Parry e Auto Counter ignoram quem
                      atacar por trás ou de fora do foco. Tecla do foco
                      (padrão T) alterna manualmente entre os jogadores/NPCs
                      próximos. Config: FocusLock, FocusRange, FocusFOV,
@@ -78,6 +72,18 @@
    * F6 = liga/desliga os dois
 =====================================================================
 ]]
+
+-- ===================== VIRADA DO R (TUNEIS) =========================
+-- Ao apertar R: AutoRotate=false, gira o HRP no eixo Y até o alvo com
+-- velocidade máxima TURN_SPEED (graus/s, aplicada por frame com dt no
+-- RenderStepped, nunca instantâneo): vira SIDE_ANGLE graus para o lado do
+-- inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a
+-- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
+-- AutoRotate é religado.
+TURN_SPEED = 360      -- graus/s (velocidade máxima do giro)
+SIDE_ANGLE = 75       -- graus para o lado do inimigo
+HIT_DELAY = 0.45      -- segundos até o hit
+RETURN_EARLY = 0.15   -- segundos antes do hit para voltar a encarar
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -1336,25 +1342,6 @@ local CONFIG = {
     CounterCamSpinLeft = false,    -- true = gira para a esquerda; false = gira para a direita
     CounterCamReturnLeadMs = 0,    -- ms antes do hit para a câmera já estar de volta ao ponto original
 
-    -- ----- VIRADA NO R / M2 / HEAVY (manual, independente do Auto Counter) -----
-    -- Preset legit: vira 90° de lado em 0,2s, segura virado no windup e puxa
-    -- de volta para o oponente em 0,55s avançando 3 studs no instante do hit.
-    AutoFaceR = true,          -- liga/desliga: virada automática em todo R/M2/Heavy (tecla, gamepad, touch)
-    AutoFaceRange = 16,        -- distância máx. (studs) para escolher o inimigo válido mais próximo
-    AutoFaceSmoothMs = 200,    -- velocidade da virada: ms para girar 90° (0 = instantânea; até 2000 = bem devagar)
-    HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 a 720: acima de 360 dá volta completa)
-    HeavyTurnSide = "dir",     -- "esq" ou "dir": para que lado vira no aperto
-    HeavyPullDelayMs = 120,    -- atraso (ms) de reserva depois do R para começar a puxar de volta (quando o hit ainda não é conhecido)
-    HeavyPullMs = 800,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
-    HeavyPullStuds = 3,        -- distância máx. (studs) que avança/puxa até o oponente
-    HeavySidePct = 75,         -- % do windup do R que o personagem fica virado de lado/costas antes de puxar
-
-    -- ----- VIRADA DO R: VARIÁVEIS PRINCIPAIS (spec) -----
-    TURN_SPEED = 360,          -- velocidade máx. do giro em graus/s (aplicada por frame com dt; nunca instantâneo)
-    SIDE_ANGLE = 75,           -- graus para o lado do inimigo no aperto do R
-    HIT_DELAY = 0.45,          -- segundos até o hit (usado quando o hit previsto do jogo não é conhecido)
-    RETURN_EARLY = 0.15,       -- segundos antes do hit para começar a voltar pro inimigo
-
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
 
@@ -1363,7 +1350,6 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 8,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1493,68 +1479,6 @@ local function cfgLoad()
 end
 
 cfgLoad()
-
--- Migração: em versões antigas o F6/"ligar tudo" desligava junto a virada
--- automática do R, e isso ficava salvo no CVHub_config.lua (AutoFaceR=false),
--- deixando a virada muda mesmo com o código novo. Se o config salvo é de
--- antes desta versão, religa a virada uma única vez (dá para desligar depois).
-do
-    local faceCfgV = tonumber(CONFIG.AutoFaceCfgV) or 0
-    if faceCfgV < 2 then
-        CONFIG.AutoFaceR = true
-    end
-    if faceCfgV < 3 then
-        CONFIG.AutoFaceR = true
-        local smoothSaved = tonumber(CONFIG.AutoFaceSmoothMs) or 0
-        if smoothSaved < 250 then
-            CONFIG.AutoFaceSmoothMs = 250
-        end
-    end
-    if faceCfgV < 4 then
-        CONFIG.AutoFaceR = true
-        local smoothSaved2 = tonumber(CONFIG.AutoFaceSmoothMs) or 0
-        if smoothSaved2 < 450 then
-            CONFIG.AutoFaceSmoothMs = 450
-        end
-    end
-    if faceCfgV < 5 then
-        -- Preset legit pedido: aplica uma vez por cima de configs antigos.
-        CONFIG.AutoFaceR = true
-        CONFIG.AutoFaceRange = 16
-        CONFIG.HeavyTurnDeg = 90
-        CONFIG.HeavyTurnSide = "dir"
-        CONFIG.AutoFaceSmoothMs = 200
-        CONFIG.HeavyPullDelayMs = 120
-        CONFIG.HeavyPullMs = 550
-        CONFIG.HeavyPullStuds = 3
-    end
-    if faceCfgV < 6 then
-        -- Volta mais lenta: preset com puxão de 800ms (linear, sem pico).
-        CONFIG.AutoFaceR = true
-        CONFIG.AutoFaceRange = 16
-        CONFIG.HeavyTurnDeg = 90
-        CONFIG.HeavyTurnSide = "dir"
-        CONFIG.AutoFaceSmoothMs = 200
-        CONFIG.HeavyPullDelayMs = 120
-        CONFIG.HeavyPullMs = 800
-        CONFIG.HeavyPullStuds = 3
-    end
-    if faceCfgV < 7 then
-        CONFIG.AutoFaceR = true
-        CONFIG.HeavySidePct = 75
-    end
-    if faceCfgV < 8 then
-        CONFIG.AutoFaceR = true
-        CONFIG.TURN_SPEED = 360
-        CONFIG.SIDE_ANGLE = 75
-        CONFIG.HIT_DELAY = 0.45
-        CONFIG.RETURN_EARLY = 0.15
-        CONFIG.HeavyTurnSide = "dir"
-        CONFIG.AutoFaceRange = 16
-        CONFIG.HeavyPullStuds = 3
-    end
-    CONFIG.AutoFaceCfgV = 8
-end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
 -- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
@@ -3451,995 +3375,172 @@ local function tryFireCounter()
     log(string.format("AUTO COUNTER tentativa %d via %s", state.counterAttempts, how))
 end
 
--- ===================== VIRADA AUTOMÁTICA NO R (M2) =================
--- Fluxo real do R (M2/Heavy) no jogo:
---   1) Qualquer input do R (tecla Heavy/R, gamepad ou botão touch) chama
---      M2.OnM2Activated(). Lá dentro, ApplyM2StepForward() usa o
---      HRP.CFrame.LookVector para o avanço e startCrit() agenda o hitbox em
---      max(windup, floor) (ou nos delays de M2MultiHitDelays).
---   2) O servidor responde com CombatM2Swing(speed, isSwing, canceled) e
---      transmite StyleCritWindup(name, preSpeed, postSpeed, remapClip).
---   3) O hit real acontece no servidor em (início + windup); o resultado
---      volta em M2Hit/M2Blocked/M2GuardBroken e StyleCritImpact.
--- O hook fica em volta de M2.OnM2Activated (mesma função chamada por todos
--- os inputs): antes de chamar o original, giramos o HRP na hora para o
--- inimigo válido mais próximo (define a direção do avanço e do hitbox);
--- depois que startCrit confirma (CritBusyUntil mudou), agendamos a correção
--- suave que termina exatamente no instante previsto de cada hit. Nada aqui
--- mexe na câmera, em outras teclas ou em atributos do jogo.
--- Fica dentro de uma função própria para não estourar o limite de locals do
--- CVHubMain; para fora só expomos a tabela autoFace (1 local).
-local autoFace = (function()
-local AUTO_FACE_BIND = "GakuranAutoCombat_AutoFaceR"
-local drive = {
-    active = false,
-    token = 0,
-    char = nil,
-    pressAt = 0,
-    source = "",
-    prevRot = nil,
-    prevBusy = nil,
-    pressYaw = nil,
-    yaw = 0,
-    hitTimes = {},
-    confirmed = false,
-    pullLeft = 0,
-    pullDur = 0.09,
-    pulled = false,
-    stopAt = 0,
-    lastStepAt = 0,
-    hum = nil,
-    prevAutoRotate = nil,
-    rotated = false,
-    enemyYaw = nil,
-    spinDone = false,
-    spinDoneAt = 0,
-    spinDeadline = nil,
-    pullFromYaw = nil,
-    spinStartAt = 0,
-    speedVar = 1,
-    overshootAmt = 0,
-    settling = false,
-    settleFrom = 0,
-    settleTo = 0,
-    settleStart = 0,
-    settleDur = 0.1,
-}
-local ownSwing = {
-    active = false,
-    token = 0,
-    pressAt = 0,
-    char = nil,
-    hitTimes = {},
-    speed = nil,
-    source = "",
-}
+-- ===================== VIRADA DO R (SÓ O PERSONAGEM) ================
+-- Estilo LocalScript: ao apertar R, desliga Humanoid.AutoRotate e gira o
+-- HumanoidRootPart no eixo Y com velocidade máxima TURN_SPEED (graus/s,
+-- aplicada por frame com dt no RenderStepped, nunca instantâneo):
+--   - vira SIDE_ANGLE graus para o lado do inimigo mais próximo;
+--   - espera HIT_DELAY - RETURN_EARLY segundos;
+--   - volta a encarar o inimigo recalculando o ângulo todo frame até o hit;
+--   - no fim religa o AutoRotate.
+-- Tuneis no topo do arquivo: TURN_SPEED, SIDE_ANGLE, HIT_DELAY, RETURN_EARLY.
+state.rTurn = (function()
+    local active = nil
+    local conn = nil
+    local statusText = "Virada R: aguardando R"
 
-local function wrapAngleRad(a)
-    return (a + math.pi) % (2 * math.pi) - math.pi
-end
-
-local function flatUnit(v)
-    local flat = Vector3.new(v.X, 0, v.Z)
-    if flat.Magnitude < 1e-4 then
-        return nil
+    local function wrap(a)
+        return (a + math.pi) % (2 * math.pi) - math.pi
     end
-    return flat.Unit
-end
-
-local function lookYaw(look)
-    return math.atan2(-look.X, -look.Z)
-end
-
-local function rotateHRPYaw(hrp, delta)
-    if not hrp or type(delta) ~= "number" or math.abs(delta) < 1e-5 then
-        return
-    end
-    local pos = hrp.Position
-    local rot = hrp.CFrame - pos
-    hrp.CFrame = CFrame.new(pos) * CFrame.Angles(0, delta, 0) * rot
-end
-
-local statusText = "Auto R: aguardando R"
-local function setStatus(s)
-    statusText = tostring(s or "")
-end
-
-local function isAutoFaceValidTarget(model, localChar)
-    if not model or model == localChar then
-        return false
-    end
-    if not model:IsA("Model") or not model.Parent or not model:IsDescendantOf(Workspace) then
-        return false
-    end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    if not hum or hum.Health <= 0 then
-        return false
-    end
-    if model:GetAttribute("Ragdoll") == true or model:GetAttribute("Downed") == true then
-        return false
-    end
-    return getHRP(model) ~= nil
-end
-
--- Lista de NPCs/bonecos (modelos com Humanoid fora dos jogadores), com cache
--- curto para não varrer o Workspace em todo RenderStep.
-local npcCache = { at = -1, list = {} }
-local function getNpcCandidates()
-    local now = os.clock()
-    if now - npcCache.at < 0.4 then
-        return npcCache.list
-    end
-    npcCache.at = now
-    local list = {}
-    local function scan(container, depth)
-        if not container or depth > 2 then
-            return
+    local function flatUnit(v)
+        local f = Vector3.new(v.X, 0, v.Z)
+        if f.Magnitude < 1e-4 then
+            return nil
         end
-        local okSub, subs = pcall(function()
-            return container:GetChildren()
+        return f.Unit
+    end
+    local function nearestEnemy(char, myPos)
+        local best, bestD = nil, math.huge
+        local function consider(m)
+            if not m or m == char or not m:IsA("Model") then
+                return
+            end
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then
+                return
+            end
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            if not hrp then
+                return
+            end
+            local d = (hrp.Position - myPos).Magnitude
+            if d < bestD then
+                best, bestD = m, d
+            end
+        end
+        local plist = Players:GetPlayers()
+        for i = 1, #plist do
+            local plr = plist[i]
+            if plr ~= LocalPlayer then
+                consider(plr.Character)
+            end
+        end
+        local ok, kids = pcall(function()
+            return Workspace:GetChildren()
         end)
-        if not okSub or type(subs) ~= "table" then
-            return
-        end
-        for i = 1, #subs do
-            local s = subs[i]
-            if s:IsA("Model") then
-                if s:FindFirstChildOfClass("Humanoid") then
-                    list[#list + 1] = s
-                end
-            elseif s:IsA("Folder") and s.Name ~= "Players" and s.Name ~= "Camera" then
-                scan(s, depth + 1)
-            end
-        end
-    end
-    scan(Workspace, 0)
-    npcCache.list = list
-    return list
-end
-
-local function findNearestAutoFaceTarget(char, range)
-    local hrp = getHRP(char)
-    if not hrp then
-        return nil, nil, nil
-    end
-    local myPos = hrp.Position
-    if CONFIG.FocusLock then
-        local ft = state.focusCtl.get()
-        if not ft then
-            return nil, nil, nil
-        end
-        local thrp = getHRP(ft)
-        if not thrp then
-            return nil, nil, nil
-        end
-        local d = (thrp.Position - myPos).Magnitude
-        if d <= range then
-            return ft, d, d
-        end
-        return nil, nil, d
-    end
-    local best, bestDist, nearestAny = nil, nil, nil
-    local seen = {}
-    local function consider(m)
-        if not m or seen[m] then
-            return
-        end
-        seen[m] = true
-        if not isAutoFaceValidTarget(m, char) then
-            return
-        end
-        local thrp = getHRP(m)
-        if not thrp then
-            return
-        end
-        local d = (thrp.Position - myPos).Magnitude
-        if not nearestAny or d < nearestAny then
-            nearestAny = d
-        end
-        if d <= range and (not bestDist or d < bestDist) then
-            best = m
-            bestDist = d
-        end
-    end
-    local list = Players:GetPlayers()
-    for i = 1, #list do
-        local plr = list[i]
-        if plr ~= LocalPlayer then
-            consider(plr.Character)
-        end
-    end
-    local npcs = getNpcCandidates()
-    for i = 1, #npcs do
-        consider(npcs[i])
-    end
-    return best, bestDist, nearestAny
-end
-
-local function getAutoFaceRange()
-    return math.clamp(tonumber(CONFIG.AutoFaceRange) or 16, 1, 100)
-end
-
-local function getAutoFaceSmoothSec()
-    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 200) / 1000, 0, 5)
-end
-
-local function getHeavyTurnOffset()
-    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 720)
-    if deg <= 0.01 then
-        return 0
-    end
-    local side = tostring(CONFIG.HeavyTurnSide or "dir")
-    local sign = (side == "esq") and 1 or -1
-    return math.rad(deg) * sign
-end
-
-local function getHeavyPullStuds()
-    return math.clamp(tonumber(CONFIG.HeavyPullStuds) or 3, 0, 12)
-end
-
-local function unbindDriveStep()
-    pcall(function()
-        RunService:UnbindFromRenderStep(AUTO_FACE_BIND)
-    end)
-end
-
--- Para o acompanhamento do R. Se restore=true e o personagem ainda está
--- virado como nós deixamos no aperto, devolve a rotação de antes do R (R não
--- saiu / foi cancelado).
-local function stopDrive(restore)
-    local d = drive
-    if not d.active then
-        return
-    end
-    d.active = false
-    d.token = d.token + 1
-    unbindDriveStep()
-    local char = d.char
-    if char and d.hum and d.prevAutoRotate ~= nil then
-        pcall(function()
-            if d.hum.Parent and d.hum.AutoRotate == false then
-                d.hum.AutoRotate = d.prevAutoRotate
-            end
-        end)
-    end
-    if restore and char and d.prevRot and d.rotated then
-        local hrp = getHRP(char)
-        if hrp then
-            local cur = flatUnit(hrp.CFrame.LookVector)
-            if cur then
-                local ourLook = Vector3.new(-math.sin(d.yaw), 0, -math.cos(d.yaw))
-                if cur:Dot(ourLook) >= 0.85 then
-                    hrp.CFrame = CFrame.new(hrp.Position) * d.prevRot
-                end
-            end
-        end
-    end
-    d.char = nil
-    d.prevRot = nil
-    d.prevBusy = nil
-    d.pressYaw = nil
-    d.hitTimes = {}
-    d.hum = nil
-    d.prevAutoRotate = nil
-    d.rotated = false
-    d.enemyYaw = nil
-    d.spinDone = false
-    d.spinDoneAt = 0
-    d.spinDeadline = nil
-    d.pullFromYaw = nil
-end
-
--- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
--- é feita pelo driveStep, suavemente, na velocidade configurada
--- (AutoFaceSmoothMs = ms para girar 90°).
-local function aimAtNearestNow(char, reason)
-    if not CONFIG.AutoFaceR or not char then
-        return false
-    end
-    local hrp = getHRP(char)
-    if not hrp then
-        return false
-    end
-    local range = getAutoFaceRange()
-    local target, dist, nearestAny = findNearestAutoFaceTarget(char, range)
-    if not target then
-        if nearestAny then
-            setStatus(string.format("Auto R (%s): sem alvo em alcance (mais perto: %.1f de %d studs)",
-                tostring(reason or "R"), nearestAny, math.floor(range + 0.5)))
-        else
-            setStatus(string.format("Auto R (%s): nenhum alvo válido por perto", tostring(reason or "R")))
-        end
-        return false
-    end
-    local thrp = getHRP(target)
-    if not thrp then
-        return false
-    end
-    local curLook = flatUnit(hrp.CFrame.LookVector)
-    local toFlat = flatUnit(thrp.Position - hrp.Position)
-    if not curLook or not toFlat then
-        return false
-    end
-    local offset = getHeavyTurnOffset()
-    local delta = wrapAngleRad((lookYaw(toFlat) + offset) - lookYaw(curLook))
-    local deg = math.clamp(tonumber(CONFIG.HeavyTurnDeg) or 90, 0, 720)
-    local kind = ""
-    if deg > 180 then
-        kind = string.format(" [giro de %.0f°]", deg)
-    elseif deg >= 150 then
-        kind = " [de costas]"
-    elseif deg >= 45 then
-        kind = " [de lado]"
-    end
-    if deg <= 180 and math.abs(delta) < math.rad(2) then
-        setStatus(string.format("Auto R (%s): já virado para %s (%.0f°)%s",
-            tostring(reason or "R"), target.Name, deg, kind))
-        return true
-    end
-    local turnDeg = (deg > 180) and deg or math.deg(math.abs(delta))
-    local smoothMs = math.floor(getAutoFaceSmoothSec() * 1000 + 0.5)
-    setStatus(string.format("Auto R (%s): virando %.0f° para %s (%.1f studs) em ~%dms%s",
-        tostring(reason or "R"), turnDeg, target.Name, dist or 0,
-        math.floor(smoothMs * (turnDeg / 90) + 0.5), kind))
-    log(string.format("Auto R: virada (%s) para %s | %.0f° | %.1f studs | %.0fms/90°%s",
-        tostring(reason or "R"), target.Name, turnDeg, dist or 0, smoothMs, kind))
-    return true
-end
-
--- Chamado todo frame enquanto o R está rolando. Linha do tempo:
---   1) [aperto .. HeavyPullDelayMs]  -> mantém o personagem virado pelos
---      graus configurados (de lado / de costas), re-aplicando a cada frame
---      para vencer o auto-rotate/shift-lock do jogo.
---   2) [pullStart .. pullEnd]        -> puxa de volta para o oponente: gira
---      suavemente até encarar o inimigo e avança a posição na direção dele
---      (até HeavyPullStuds studs), terminando antes do hit.
---   3) depois                        -> continua encarando o inimigo até o fim
---      dos hits previstos.
-local function driveStep()
-    local d = drive
-    if not d.active then
-        return
-    end
-    if not CONFIG.AutoFaceR then
-        stopDrive(false)
-        return
-    end
-    local char = d.char
-    local lc = getLocalChar()
-    if not char or char ~= lc or not char.Parent then
-        stopDrive(false)
-        return
-    end
-    local hrp = getHRP(char)
-    if not hrp then
-        stopDrive(false)
-        return
-    end
-    local now = os.clock()
-    if now > d.stopAt then
-        stopDrive(false)
-        return
-    end
-    local dt = math.clamp(now - (d.lastStepAt or (now - 0.016)), 0.001, 0.05)
-    d.lastStepAt = now
-
-    local firstHit = d.hitTimes[1]
-    local target, dist = findNearestAutoFaceTarget(char, getAutoFaceRange())
-    local thrp = target and getHRP(target)
-    local pos = hrp.Position
-    local newPos = pos
-
-    if thrp then
-        local toFlat = flatUnit(thrp.Position - pos)
-        if toFlat then
-            local enemyRaw = lookYaw(toFlat)
-            if d.enemyYaw == nil then
-                d.yaw = enemyRaw + wrapAngleRad(d.yaw - enemyRaw)
-                d.enemyYaw = enemyRaw
-            else
-                d.enemyYaw = d.enemyYaw + wrapAngleRad(enemyRaw - d.enemyYaw)
-            end
-            local enemyYaw = d.enemyYaw
-            -- ===== Virada do R (TURN_SPEED / SIDE_ANGLE / HIT_DELAY /
-            -- RETURN_EARLY). Giro sempre limitado por TURN_SPEED (graus/s)
-            -- aplicado com dt a cada frame - nunca seta o ângulo na hora.
-            local sideDeg = math.clamp(tonumber(CONFIG.SIDE_ANGLE) or tonumber(CONFIG.HeavyTurnDeg) or 75, 0, 180)
-            local sideSign = (tostring(CONFIG.HeavyTurnSide or "dir") == "esq") and 1 or -1
-            local sideOffset = math.rad(sideDeg) * sideSign
-            local turnSpeed = tonumber(CONFIG.TURN_SPEED) or 360
-            if turnSpeed <= 0 then
-                turnSpeed = 360
-            end
-            local maxStep = math.rad(turnSpeed) * dt
-
-            local hitDelay = math.clamp(tonumber(CONFIG.HIT_DELAY) or 0.45, 0.05, 3.0)
-            local returnEarly = math.clamp(tonumber(CONFIG.RETURN_EARLY) or 0.15, 0, 3.0)
-            if returnEarly >= hitDelay then
-                returnEarly = math.max(0, hitDelay - 0.02)
-            end
-            -- Prazo do hit: usa o hit previsto do jogo quando disponível;
-            -- senão HIT_DELAY depois do aperto do R.
-            local deadline = firstHit or (d.pressAt + hitDelay)
-            local returnAt = deadline - returnEarly
-
-            local goal
-            if now < returnAt then
-                -- Fase 1: vira para o lado do inimigo (SIDE_ANGLE) e segura.
-                goal = enemyYaw + sideOffset
-            else
-                -- Fase 2: volta a encarar o inimigo (ângulo recalculado todo
-                -- frame) até o hit.
-                goal = enemyYaw
-            end
-
-            local diff = wrapAngleRad(goal - d.yaw)
-            local step = math.clamp(diff, -maxStep, maxStep)
-            if math.abs(step) > 1e-4 then
-                d.yaw = d.yaw + step
-                d.rotated = true
-            end
-
-            -- Avanço (studs) durante a volta, terminando antes do hit.
-            if now >= returnAt and now <= deadline + 0.05 and returnEarly > 0.01 then
-                local p = math.clamp((now - returnAt) / returnEarly, 0, 1)
-                local pullStuds = getHeavyPullStuds()
-                if pullStuds > 0 and d.pullLeft > 0 then
-                    local remain = (dist or 0) - 2.0
-                    if remain > 0.05 then
-                        local velFactor = 0.6 + 0.4 * (6 * p * (1 - p))
-                        local stepLen = math.min(d.pullLeft, (pullStuds / returnEarly) * dt * velFactor, remain)
-                        if stepLen > 1e-4 then
-                            newPos = pos + toFlat * stepLen
-                            d.pullLeft = d.pullLeft - stepLen
-                            if not d.pulled then
-                                d.pulled = true
-                                setStatus(string.format("Auto R: voltando para %s (%.1f studs em %dms)",
-                                    target.Name, pullStuds, math.floor(returnEarly * 1000 + 0.5)))
+        if ok and type(kids) == "table" then
+            for i = 1, #kids do
+                local c = kids[i]
+                if c:IsA("Model") then
+                    consider(c)
+                elseif c:IsA("Folder") and c.Name ~= "Camera" then
+                    local ok2, subs = pcall(function()
+                        return c:GetChildren()
+                    end)
+                    if ok2 and type(subs) == "table" then
+                        for j = 1, #subs do
+                            if subs[j]:IsA("Model") then
+                                consider(subs[j])
                             end
                         end
                     end
                 end
             end
+        end
+        return best, bestD
+    end
 
-            -- Mantém o drive vivo até o hit (e um pouco depois, para os
-            -- eventos de hit que chegarem).
-            local turnRate = math.max(maxStep / math.max(dt, 0.001), 0.01)
-            local need = math.abs(diff) / turnRate
-            local keepUntil = math.max(deadline + 0.35, now + need + 0.25)
-            if firstHit then
-                keepUntil = math.max(keepUntil, firstHit + 0.35)
-            end
-            if d.stopAt < keepUntil then
-                d.stopAt = keepUntil
-            end
+    local function finish()
+        local s = active
+        if not s then
+            return
+        end
+        active = nil
+        if conn then
+            pcall(function()
+                conn:Disconnect()
+            end)
+            conn = nil
+        end
+        if s.hum and s.hum.Parent then
+            pcall(function()
+                s.hum.AutoRotate = true
+            end)
         end
     end
 
-    hrp.CFrame = CFrame.new(newPos) * CFrame.Angles(0, d.yaw, 0)
-    -- Sem shift lock o Humanoid.AutoRotate fica ligado e o physics do
-    -- personagem gira de volta para a direção de movimento depois do nosso
-    -- RenderStep. Seguramos o AutoRotate em false só durante o R (restaurado
-    -- em stopDrive) e zeramos a velocidade angular residual.
-    if d.hum then
-        pcall(function()
-            if d.hum.Parent and d.hum.AutoRotate == true then
-                d.hum.AutoRotate = false
-            end
-        end)
-    end
-    pcall(function()
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-
-local function startDrive(char, pressAt, source)
-    if not CONFIG.AutoFaceR or not char then
-        return nil
-    end
-    local hrp = getHRP(char)
-    if not hrp then
-        return nil
-    end
-    local d = drive
-    if d.active then
-        stopDrive(false)
-    end
-    local now = os.clock()
-    d.token = d.token + 1
-    d.active = true
-    d.char = char
-    d.pressAt = pressAt or now
-    d.source = tostring(source or "R")
-    d.prevRot = hrp.CFrame - hrp.Position
-    d.prevBusy = char:GetAttribute("CritBusyUntil")
-    d.pressYaw = nil
-    d.rotated = false
-    d.enemyYaw = nil
-    d.spinDone = false
-    d.spinDoneAt = 0
-    d.spinDeadline = nil
-    d.settling = false
-    d.pullFromYaw = nil
-    -- Humanização: pequeno tempo de reação (35-70ms), variação de
-    -- velocidade por aperto (±12%) e overshoot de ~0,7°-1,5° que acomoda.
-    d.spinStartAt = d.pressAt + 0.035 + math.random() * 0.035
-    d.speedVar = 0.88 + math.random() * 0.24
-    d.overshootAmt = 0.012 + math.random() * 0.014
-    d.settleFrom = 0
-    d.settleTo = 0
-    d.settleStart = 0
-    d.settleDur = 0.1
-    d.yaw = lookYaw(hrp.CFrame.LookVector)
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    d.hum = hum
-    d.prevAutoRotate = nil
-    if hum then
-        d.prevAutoRotate = hum.AutoRotate
-        pcall(function()
-            hum.AutoRotate = false
-        end)
-    end
-    d.hitTimes = {}
-    d.confirmed = false
-    d.pulled = false
-    d.pullLeft = getHeavyPullStuds()
-    d.stopAt = d.pressAt + 1.4
-    d.lastStepAt = now
-    unbindDriveStep()
-    RunService:BindToRenderStep(AUTO_FACE_BIND, Enum.RenderPriority.Last.Value, driveStep)
-    return d
-end
-
-local function setDriveHits(hitTimes)
-    local d = drive
-    if not d.active then
-        return
-    end
-    d.hitTimes = hitTimes or {}
-    d.confirmed = true
-    local last = d.hitTimes[#d.hitTimes]
-    if last and d.stopAt < last + 0.3 then
-        d.stopAt = last + 0.3
-    end
-end
-
--- Mesmos cálculos do startCrit() do M2.lua, a partir do CombatConfig do jogo:
---   windup = GetScaledHitboxDelay(delay, speed)
---   floor  = CritWindupFloor(style, M2.MinWindup, speed)
---   extra  = max(0, floor - windup)
---   hit(s) = extra + GetScaledHitboxDelay(delay_i, speed)
-local function getOwnM2HitOffsets(char, speedHint)
-    local CC = getCombatConfig()
-    local style = getStyleKey(char)
-    local configKey = style
-    local awakened = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
-        "modCombatAwakenedUtils", { "Shared", "Utils", "CombatAwakenedUtils" })
-    if awakened and type(awakened.ConfigKey) == "function" then
-        local ok, key = pcall(awakened.ConfigKey, char, style)
-        if ok and type(key) == "string" and key ~= "" then
-            configKey = key
+    local function start(char)
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hrp or not hum then
+            return
         end
-    end
-    local speed = tonumber(speedHint)
-    if not speed or speed <= 0 then
-        speed = 1
-        local CU = getCombatUtils()
-        if CU and type(CU.GetCharacterAttackSpeedMultiplier) == "function" then
-            local ok, v = pcall(CU.GetCharacterAttackSpeedMultiplier, char)
-            if ok and type(v) == "number" and v > 0 then
-                speed = v
-            end
-        end
-        if CC and type(CC.CapStyleM2HeightSpeed) == "function" then
-            local ok, v = pcall(CC.CapStyleM2HeightSpeed, configKey, speed)
-            if ok and type(v) == "number" and v > 0 then
-                speed = v
-            end
-        end
-        if CC and type(CC.GetStyleNumber) == "function" then
-            local ok, v = pcall(CC.GetStyleNumber, configKey, "M2SwingSpeed", 1)
-            if ok and type(v) == "number" and v > 0 then
-                speed = speed * v
-            end
-        end
-    end
-    speed = math.max(0.05, speed)
-    local delay = nil
-    if CC and type(CC.GetStyleM2HitboxDelay) == "function" then
-        local variantId = nil
-        local step = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
-            "modCombatStepUtils", { "Shared", "Utils", "CombatStepUtils" })
-        if step and type(step.ResolveM2VariantId) == "function" then
-            local ok, v = pcall(step.ResolveM2VariantId, style, char)
-            if ok and type(v) == "string" then
-                variantId = v
-            end
-        end
-        local hakariDouble = (style == "hakari" and char:GetAttribute("HakariM2DoubleWindow") == true)
-        local ok, v = pcall(CC.GetStyleM2HitboxDelay, configKey, hakariDouble, variantId)
-        if ok and type(v) == "number" then
-            delay = v
-        end
-    end
-    if not delay then
-        delay = (CC and type(CC.M2) == "table" and tonumber(CC.M2.DefaultHitboxDelay)) or 0.3
-    end
-    local windup = nil
-    if CC and type(CC.GetScaledHitboxDelay) == "function" then
-        local ok, v = pcall(CC.GetScaledHitboxDelay, delay, speed)
-        if ok and type(v) == "number" then
-            windup = v
-        end
-    end
-    if not windup then
-        windup = (delay + 0.012) / speed
-    end
-    local floor = 0
-    if CC and type(CC.M2) == "table" and type(CC.M2.MinWindup) == "number" then
-        floor = CC.M2.MinWindup
-    end
-    local tuning = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
-        "modBalance1212Tuning", { "Shared", "Config", "Balance1212Tuning" })
-    if tuning and type(tuning.CritWindupFloor) == "function" then
-        local ok, v = pcall(tuning.CritWindupFloor, style, floor, speed)
-        if ok and type(v) == "number" and v > 0 then
-            floor = v
-        end
-    end
-    -- startCrit usa WaningMoon.ClientFloor no hikaken quando o configKey difere
-    -- do estilo base (mesmo bloco do M2.lua).
-    if style == "hikaken" and configKey ~= style then
-        local perksMod = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
-            "modV2PerksConfig", { "Shared", "Config", "V2PerksConfig" })
-        local perks = nil
-        if perksMod and type(perksMod.ForStyle) == "function" then
-            local ok, v = pcall(perksMod.ForStyle, style)
-            if ok and type(v) == "table" then
-                perks = v
-            end
-        end
-        local wm = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath,
-            "modWaningMoon", { "Shared", "Utils", "WaningMoon" })
-        if wm and type(wm.ClientFloor) == "function" then
-            local mult = perks and perks.WindupSpeedMultiplier or nil
-            local ok, v = pcall(wm.ClientFloor, char, floor, mult, serverNow())
-            if ok and type(v) == "number" and v > 0 then
-                floor = v
-            end
-        end
-    end
-    local extra = math.max(0, floor - windup)
-    local offsets = {}
-    local multi = nil
-    if CC and type(CC.GetStyleM2MultiHitDelays) == "function" then
-        local boxingSingle = (style == "boxing" and configKey == style)
-        if not boxingSingle then
-            local ok, v = pcall(CC.GetStyleM2MultiHitDelays, configKey)
-            if ok and type(v) == "table" and #v >= 2 then
-                multi = v
-            end
-        end
-    end
-    if multi then
-        for i = 1, #multi do
-            local d = tonumber(multi[i]) or 0
-            local s = nil
-            if CC and type(CC.GetScaledHitboxDelay) == "function" then
-                local ok, v = pcall(CC.GetScaledHitboxDelay, d, speed)
-                if ok and type(v) == "number" then
-                    s = v
-                end
-            end
-            if not s then
-                s = (d + 0.012) / speed
-            end
-            offsets[#offsets + 1] = extra + s
-        end
-    else
-        offsets[1] = math.max(windup, floor)
-    end
-    for i = 1, #offsets do
-        offsets[i] = math.clamp(offsets[i], 0.02, 3.0)
-    end
-    table.sort(offsets)
-    return offsets, speed
-end
-
-local function scheduleSelfHits(sw)
-    sw.token = sw.token + 1
-    setDriveHits(sw.hitTimes)
-    local token = sw.token
-    local now = os.clock()
-    local last = sw.hitTimes[#sw.hitTimes]
-    if last then
-        task.delay(math.max(0, (last - now) + 0.3), function()
-            if sw.token ~= token then
-                return
-            end
-            sw.active = false
-            sw.hitTimes = {}
-            sw.char = nil
-        end)
-    end
-end
-
-local function cancelSelfSwing(reason)
-    local sw = ownSwing
-    local wasActive = sw.active
-    sw.active = false
-    sw.token = sw.token + 1
-    sw.hitTimes = {}
-    sw.char = nil
-    stopDrive(false)
-    if wasActive then
-        log(string.format("Auto R: rastreamento cancelado (%s)", tostring(reason or "")))
-    end
-end
-
-local function beginSelfSwing(char, pressAt, source, speedHint)
-    if not CONFIG.AutoFaceR or not char then
-        return
-    end
-    local offsets, speed = getOwnM2HitOffsets(char, speedHint)
-    if not offsets or #offsets == 0 then
-        return
-    end
-    local sw = ownSwing
-    sw.active = true
-    sw.pressAt = pressAt
-    sw.char = char
-    sw.source = tostring(source or "R")
-    sw.speed = speed
-    sw.hitTimes = {}
-    local parts = {}
-    for i = 1, #offsets do
-        sw.hitTimes[i] = pressAt + offsets[i]
-        parts[i] = string.format("%.3f", offsets[i])
-    end
-    scheduleSelfHits(sw)
-    setStatus(string.format("Auto R (%s): golpe confirmado | hits em %ss",
-        sw.source, table.concat(parts, ", ")))
-    log(string.format("Auto R: golpe iniciado (%s) | speed=%.2f | hits em %ss",
-        sw.source, speed or 1, table.concat(parts, ", ")))
-end
-
-local function rescheduleSelfSwingWithSpeed(speed, why)
-    local sw = ownSwing
-    if not sw.active or not CONFIG.AutoFaceR then
-        return
-    end
-    local char = getLocalChar()
-    if not char or char ~= sw.char then
-        return
-    end
-    local spd = tonumber(speed)
-    if not spd or spd <= 0 then
-        return
-    end
-    local offsets = getOwnM2HitOffsets(char, spd)
-    if not offsets or #offsets == 0 then
-        return
-    end
-    sw.speed = spd
-    sw.hitTimes = {}
-    local parts = {}
-    for i = 1, #offsets do
-        sw.hitTimes[i] = sw.pressAt + offsets[i]
-        parts[i] = string.format("%.3f", offsets[i])
-    end
-    scheduleSelfHits(sw)
-    setStatus(string.format("Auto R (%s): timing reajustado | hits em %ss",
-        tostring(why or "servidor"), table.concat(parts, ", ")))
-    log(string.format("Auto R: timing reajustado (%s) | speed=%.2f | hits em %ss",
-        tostring(why or "servidor"), spd, table.concat(parts, ", ")))
-end
-
-local function onOwnM2CritWindup(preSpeed, postSpeed, remapClip)
-    local spd = tonumber(postSpeed)
-    if not spd or spd <= 0 then
-        spd = tonumber(preSpeed)
-    end
-    if spd and spd > 0 then
-        rescheduleSelfSwingWithSpeed(spd, "StyleCritWindup")
-    end
-end
-
-local function onOwnM2ServerSwing(speed, isSwing, canceled)
-    local sw = ownSwing
-    if not sw.active then
-        return
-    end
-    if isSwing == true and canceled ~= true then
-        rescheduleSelfSwingWithSpeed(speed, "CombatM2Swing")
-    else
-        cancelSelfSwing("CombatM2Swing cancelado")
-    end
-end
-
-local function onOwnM2ServerResponse(code)
-    if tonumber(code) == 0 then
-        cancelSelfSwing("servidor recusou (Declined)")
-    end
-end
-
-local function onOwnM2HitEvent(kind, attackerName, victimName)
-    local sw = ownSwing
-    if not sw.active then
-        return
-    end
-    local myName = LocalPlayer.Name
-    local lc = getLocalChar()
-    if attackerName == myName or (lc and attackerName == lc.Name) then
-        local elapsed = (os.clock() - sw.pressAt) * 1000
-        setStatus(string.format("Auto R: %s confirmado em %.0fms (alvo=%s)",
-            tostring(kind), elapsed, tostring(victimName)))
-        log(string.format("Auto R: %s confirmado em %.0fms (alvo=%s)",
-            tostring(kind), elapsed, tostring(victimName)))
-    end
-end
-
--- ==================== GATILHO DO R (TECLA + MÓDULO) =================
--- A virada no instante do R precisa acontecer ANTES do jogo ler o
--- HRP.CFrame.LookVector (ApplyM2StepForward) e ANTES do startCrit agendar o
--- hit. Para cobrir todo R (tecla R, gamepad, botão touch e o R do Auto
--- Counter) usamos dois gatilhos que dividem o mesmo contexto de aperto:
---   1) BindActionAtPriority("Heavy") com prioridade acima do bind do jogo
---      (2000): roda primeiro no mesmo evento de input e devolve Pass.
---   2) Hook em M2.OnM2Activated (função que todo input de R chama).
--- O primeiro que chega gira na hora; o segundo só confirma o início do
--- golpe (CritBusyUntil mudou) e agenda o ajuste do hit. Se o R não sair
--- (gate interno, stun, cooldown...), a virada é desfeita.
-local AUTO_FACE_ACTION = "GakuranAutoCombat_AutoFaceR_Input"
-local PRESS_DEDUPE_SEC = 0.09
-local pressCtx = {
-    token = 0,
-    at = 0,
-    char = nil,
-    prevRot = nil,
-    prevBusy = nil,
-    pressAt = 0,
-    aimed = false,
-    aimedLook = nil,
-    resolved = true,
-    source = "",
-}
-local keybindsChangedConn = nil
-
-local function beginPressAim(char, source)
-    if not CONFIG.AutoFaceR or not char then
-        return nil
-    end
-    local now = os.clock()
-    local d = drive
-    if d.active and d.char == char and (now - d.pressAt) <= PRESS_DEDUPE_SEC then
-        -- Esse mesmo R já foi tratado pelo outro gatilho (bind + hook).
-        return d
-    end
-    local hrp = getHRP(char)
-    if not hrp then
-        return nil
-    end
-    local started = startDrive(char, now, source)
-    if not started then
-        return nil
-    end
-    local okAim, aimed = pcall(aimAtNearestNow, char, tostring(source or "R"))
-    if okAim and aimed == true then
-        local hrp2 = getHRP(char)
-        if hrp2 then
-            started.pressYaw = lookYaw(hrp2.CFrame.LookVector)
-            started.yaw = started.pressYaw
-        end
-    end
-    return started
-end
-
--- Confirma o R: se o startCrit do jogo setou CritBusyUntil (síncrono quando o
--- R sai), agenda os hits. Se não setou, espera `graceSec` antes de declarar
--- que o R não saiu e desfazer a virada (cobre um eventual yield do LoadAnim
--- dentro do OnM2Activated e o caminho só do bind, sem hook).
-local function confirmPress(ctx, char, source, graceSec)
-    local d = ctx or drive
-    if not d or not d.active or d.confirmed then
-        return
-    end
-    local srcLabel = tostring(source or d.source or "R")
-    if not char or char ~= getLocalChar() then
-        stopDrive(false)
-        return
-    end
-    local busyNow = char:GetAttribute("CritBusyUntil")
-    if typeof(busyNow) == "number" and busyNow ~= d.prevBusy then
-        d.confirmed = true
-        local ok, err = pcall(beginSelfSwing, char, d.pressAt, srcLabel)
-        if not ok then
-            log("Auto R: erro ao agendar hit:", err)
-        end
-        return
-    end
-    local grace = tonumber(graceSec) or 0
-    if grace > 0 then
-        local token = d.token
-        task.delay(grace, function()
-            if not d.active or d.token ~= token or d.confirmed then
+        finish()
+        local s = {
+            char = char,
+            hum = hum,
+            pressAt = os.clock(),
+            yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z),
+        }
+        hum.AutoRotate = false
+        active = s
+        statusText = string.format("Virada R: girando %.0f° pro lado e voltando %.2fs antes do hit",
+            tonumber(SIDE_ANGLE) or 75, tonumber(RETURN_EARLY) or 0.15)
+        conn = RunService.RenderStepped:Connect(function(dt)
+            local cur = active
+            if not cur then
                 return
             end
             local c = getLocalChar()
-            if not c or c ~= d.char then
-                stopDrive(false)
+            local hrp2 = c and c:FindFirstChild("HumanoidRootPart")
+            if not hrp2 or c ~= cur.char or not cur.hum.Parent then
+                finish()
                 return
             end
-            local busy2 = c:GetAttribute("CritBusyUntil")
-            if typeof(busy2) == "number" and busy2 ~= d.prevBusy then
-                d.confirmed = true
-                local ok, err = pcall(beginSelfSwing, c, d.pressAt, srcLabel)
-                if not ok then
-                    log("Auto R: erro ao agendar hit:", err)
-                end
+            local myPos = hrp2.Position
+            local enemy = nearestEnemy(c, myPos)
+            local ehrp = enemy and enemy:FindFirstChild("HumanoidRootPart")
+            if not ehrp then
+                finish()
+                return
+            end
+            local to = flatUnit(ehrp.Position - myPos)
+            if not to then
+                finish()
+                return
+            end
+            local enemyYaw = math.atan2(-to.X, -to.Z)
+            local elapsed = os.clock() - cur.pressAt
+            local hitDelay = tonumber(HIT_DELAY) or 0.45
+            local returnEarly = tonumber(RETURN_EARLY) or 0.15
+            local returning = elapsed >= (hitDelay - returnEarly)
+            local goal
+            if returning then
+                goal = enemyYaw
             else
-                local aimed = d.pressYaw ~= nil
-                stopDrive(true)
-                if aimed then
-                    setStatus(string.format("Auto R (%s): R não saiu, virada desfeita", srcLabel))
-                end
-                log(string.format("Auto R: R não confirmou (%s), virada desfeita", srcLabel))
+                goal = enemyYaw + math.rad(tonumber(SIDE_ANGLE) or 75)
+            end
+            local diff = wrap(goal - cur.yaw)
+            local maxStep = math.rad(tonumber(TURN_SPEED) or 360) * dt
+            cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
+            hrp2.CFrame = CFrame.new(myPos) * CFrame.Angles(0, cur.yaw, 0)
+            pcall(function()
+                hrp2.AssemblyAngularVelocity = Vector3.zero
+            end)
+            if cur.hum.AutoRotate == true then
+                cur.hum.AutoRotate = false
+            end
+            if elapsed >= hitDelay then
+                finish()
             end
         end)
-        return
     end
-    local aimed = d.pressYaw ~= nil
-    stopDrive(true)
-    if aimed then
-        setStatus(string.format("Auto R (%s): R não saiu, virada desfeita", srcLabel))
-    end
-    log(string.format("Auto R: R não confirmou (%s), virada desfeita", srcLabel))
-end
 
-local installM2AutoFaceHook = nil
-local m2OrigOnM2Activated = nil
-local m2AutoFaceHooked = false
-
-local function getHeavyInputs()
-    local out, seen = {}, {}
-    local function add(it)
-        if typeof(it) == "EnumItem" and not seen[it] then
-            seen[it] = true
-            out[#out + 1] = it
+    local bindConn = UserInputService.InputBegan:Connect(function(input, processed)
+        local kc = input.KeyCode
+        if kc ~= Enum.KeyCode.R and kc ~= Enum.KeyCode.ButtonR1 then
+            return
         end
-    end
-    local okKb, kb = pcall(function()
-        return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Utils"):WaitForChild("Keybinds"))
-    end)
-    if okKb and type(kb) == "table" then
-        if type(kb.Inputs) == "function" then
-            local okI, list = pcall(kb.Inputs, "Heavy")
-            if okI and type(list) == "table" then
-                for i = 1, #list do
-                    add(list[i])
-                end
-            end
-        end
-        if type(kb.Key) == "function" then
-            local okK, k = pcall(kb.Key, "Heavy", "kb")
-            if okK then add(k) end
-            local okP, p = pcall(kb.Key, "Heavy", "pad")
-            if okP then add(p) end
-        end
-    end
-    if #out == 0 then
-        local k = resolveCounterKey()
-        if k then add(k) end
-        add(Enum.KeyCode.R)
-    end
-    return out
-end
-
-local function onHeavyAction(actionName, inputState, inputObject)
-    if inputState ~= Enum.UserInputState.Begin or not CONFIG.AutoFaceR then
-        return Enum.ContextActionResult.Pass
-    end
-    pcall(function()
         local okF, focused = pcall(function()
             return UserInputService:GetFocusedTextBox()
         end)
@@ -4447,316 +3548,30 @@ local function onHeavyAction(actionName, inputState, inputObject)
             return
         end
         local char = getLocalChar()
-        if not char then
-            return
-        end
-        -- Garante o hook do M2 antes do handler do jogo rodar (o bind tem
-        -- prioridade maior), mesmo que o require do M2 tenha falhado no load.
-        if not m2AutoFaceHooked and installM2AutoFaceHook then
-            pcall(installM2AutoFaceHook)
-        end
-        local ctx = beginPressAim(char, "R tecla")
-        if ctx then
-            task.defer(function()
-                pcall(confirmPress, ctx, char, "R tecla", 0.3)
-            end)
+        if char then
+            start(char)
         end
     end)
-    return Enum.ContextActionResult.Pass
-end
 
--- Gatilho extra direto no UserInputService: dispara a virada em qualquer
--- aperto manual da tecla/botão Heavy (padrão R / ButtonR1), mesmo que o bind
--- do ContextActionService não rode no executor ou o jogo consuma a entrada.
-local heavyKeyConn = nil
-local function onHeavyKeyInput(input, processed)
-    if not CONFIG.AutoFaceR then
-        return
-    end
-    local kc = input.KeyCode
-    if kc == nil or kc == Enum.KeyCode.Unknown then
-        return
-    end
-    local ut = input.UserInputType
-    if ut ~= Enum.UserInputType.Keyboard and ut ~= Enum.UserInputType.Gamepad1
-        and ut ~= Enum.UserInputType.Gamepad2 and ut ~= Enum.UserInputType.Gamepad3 then
-        return
-    end
-    local okMatch, matched = pcall(function()
-        local inputs = getHeavyInputs()
-        for i = 1, #inputs do
-            if inputs[i] == kc then
-                return true
+    return {
+        finish = finish,
+        start = start,
+        isActive = function()
+            return active ~= nil
+        end,
+        getStatus = function()
+            return statusText
+        end,
+        destroy = function()
+            finish()
+            if bindConn then
+                pcall(function()
+                    bindConn:Disconnect()
+                end)
+                bindConn = nil
             end
-        end
-        return false
-    end)
-    if not okMatch or not matched then
-        return
-    end
-    pcall(function()
-        local okF, focused = pcall(function()
-            return UserInputService:GetFocusedTextBox()
-        end)
-        if okF and focused then
-            return
-        end
-        local char = getLocalChar()
-        if not char then
-            return
-        end
-        local ctx = beginPressAim(char, "R tecla")
-        if ctx then
-            task.defer(function()
-                pcall(confirmPress, ctx, char, "R tecla", 0.3)
-            end)
-        end
-    end)
-end
-
-local function unbindHeavyAction()
-    pcall(function()
-        ContextActionService:UnbindAction(AUTO_FACE_ACTION)
-    end)
-end
-
-local function bindHeavyAction()
-    unbindHeavyAction()
-    local inputs = getHeavyInputs()
-    if #inputs == 0 then
-        return false
-    end
-    local ok = pcall(function()
-        ContextActionService:BindActionAtPriority(
-            AUTO_FACE_ACTION, onHeavyAction, false,
-            Enum.ContextActionPriority.High.Value + 100, unpack(inputs)
-        )
-    end)
-    if ok then
-        local names = {}
-        for i = 1, #inputs do
-            names[i] = tostring(inputs[i].Name)
-        end
-        log("[Gakuran AC] Bind de tecla do R (virada automática): " .. table.concat(names, ", "))
-    else
-        log("[Gakuran AC] Falha ao criar bind de tecla do R")
-    end
-    return ok
-end
-
-local function onKeybindsChanged()
-    pcall(bindHeavyAction)
-end
-
-local function installHeavyBind()
-    pcall(bindHeavyAction)
-    if not heavyKeyConn then
-        local okU, conn = pcall(function()
-            return UserInputService.InputBegan:Connect(onHeavyKeyInput)
-        end)
-        if okU and conn then
-            heavyKeyConn = conn
-        end
-    end
-    if not keybindsChangedConn then
-        local okKb, kb = pcall(function()
-            return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Utils"):WaitForChild("Keybinds"))
-        end)
-        if okKb and type(kb) == "table" and kb.Changed then
-            local okC, conn = pcall(function()
-                return kb.Changed:Connect(onKeybindsChanged)
-            end)
-            if okC and conn then
-                keybindsChangedConn = conn
-            end
-        end
-    end
-end
-
-local function uninstallHeavyBind()
-    unbindHeavyAction()
-    if heavyKeyConn then
-        pcall(function()
-            heavyKeyConn:Disconnect()
-        end)
-        heavyKeyConn = nil
-    end
-    if keybindsChangedConn then
-        pcall(function()
-            keybindsChangedConn:Disconnect()
-        end)
-        keybindsChangedConn = nil
-    end
-end
-
-installM2AutoFaceHook = function()
-    if m2AutoFaceHooked then
-        return true
-    end
-    if not M2 or type(M2) ~= "table" or type(M2.OnM2Activated) ~= "function" then
-        -- Tenta carregar o M2 agora (com identidade de LocalScript) caso o
-        -- require no load do script tenha falhado.
-        local restore = pushIdentity(2)
-        local okR, mod = pcall(function()
-            return require(CombatBase:WaitForChild("M2", 2))
-        end)
-        if restore then
-            restore()
-        end
-        if okR and type(mod) == "table" and type(mod.OnM2Activated) == "function" then
-            M2 = mod
-        else
-            local okR2, mod2 = pcall(require, CombatBase:FindFirstChild("M2"))
-            if okR2 and type(mod2) == "table" and type(mod2.OnM2Activated) == "function" then
-                okR, mod = okR2, mod2
-                M2 = mod2
-            else
-                setStatus("Auto R: módulo M2 do jogo indisponível (hook não instalado)")
-                log("[Gakuran AC] Hook do R: M2 indisponível:", okR and "sem OnM2Activated" or mod)
-                return false
-            end
-        end
-    end
-    m2OrigOnM2Activated = M2.OnM2Activated
-    local okAssign, err = pcall(function()
-        M2.OnM2Activated = function(...)
-            if not CONFIG.AutoFaceR then
-                return m2OrigOnM2Activated(...)
-            end
-            local char = getLocalChar()
-            local ctx = nil
-            if char then
-                local okB, c = pcall(beginPressAim, char, "R")
-                if okB then
-                    ctx = c
-                end
-            end
-            local r1, r2, r3 = m2OrigOnM2Activated(...)
-            if ctx then
-                pcall(confirmPress, ctx, char, "R", 0.2)
-            end
-            return r1, r2, r3
-        end
-    end)
-    if okAssign then
-        m2AutoFaceHooked = true
-        log("[Gakuran AC] Hook do R (M2) instalado para virada automática")
-        return true
-    end
-    m2OrigOnM2Activated = nil
-    setStatus("Auto R: falha ao instalar hook do M2")
-    log("[Gakuran AC] Falha ao instalar hook do R:", err)
-    return false
-end
-
-local function uninstallM2AutoFaceHook()
-    if not m2AutoFaceHooked or not M2 then
-        return
-    end
-    if m2OrigOnM2Activated then
-        pcall(function()
-            M2.OnM2Activated = m2OrigOnM2Activated
-        end)
-    end
-    m2OrigOnM2Activated = nil
-    m2AutoFaceHooked = false
-end
-
--- Terceiro gatilho (rede de segurança): observa o atributo CritBusyUntil do
--- personagem local. Todo R que o jogo aceita seta esse atributo na hora; se
--- nem o bind nem o hook dispararem (ex.: botão touch no mobile), o drive
--- começa por aqui e mantém o personagem virado durante o windup (o hitbox do
--- servidor é avaliado no instante do hit, já com a nossa rotação replicada).
-local watchChar = nil
-local watchConn = nil
-local watchAlive = true
-
-local function stopWatcher()
-    watchAlive = false
-    if watchConn then
-        pcall(function()
-            watchConn:Disconnect()
-        end)
-        watchConn = nil
-    end
-end
-
-local function ensureCharWatcher()
-    if not watchAlive then
-        return
-    end
-    local char = getLocalChar()
-    if char == watchChar and watchConn then
-        return
-    end
-    if watchConn then
-        pcall(function()
-            watchConn:Disconnect()
-        end)
-        watchConn = nil
-    end
-    watchChar = char
-    if not char then
-        return
-    end
-    local ok, conn = pcall(function()
-        return char:GetAttributeChangedSignal("CritBusyUntil"):Connect(function()
-            if not CONFIG.AutoFaceR or not watchAlive then
-                return
-            end
-            local v = char:GetAttribute("CritBusyUntil")
-            if typeof(v) ~= "number" then
-                return
-            end
-            local now = os.clock()
-            local d = drive
-            if d.active and d.char == char and (now - d.pressAt) < 1.0 then
-                return
-            end
-            local pressAt = now - 0.02
-            local started = startDrive(char, pressAt, "R (atributo)")
-            if started then
-                pcall(beginSelfSwing, char, pressAt, "R (atributo)")
-            end
-        end)
-    end)
-    if ok and conn then
-        watchConn = conn
-    end
-end
-
-ensureCharWatcher()
-task.spawn(function()
-    while watchAlive do
-        task.wait(0.5)
-        if watchAlive then
-            pcall(ensureCharWatcher)
-        end
-    end
-end)
-local hookOk = installM2AutoFaceHook()
-installHeavyBind()
-if hookOk then
-    setStatus("Auto R: pronto (hook do M2 + bind da tecla R)")
-else
-    setStatus("Auto R: pronto (bind da tecla R; hook do M2 indisponível)")
-end
-
-return {
-    cancel = cancelSelfSwing,
-    onCritWindup = onOwnM2CritWindup,
-    onServerSwing = onOwnM2ServerSwing,
-    onServerResponse = onOwnM2ServerResponse,
-    onHitEvent = onOwnM2HitEvent,
-    getStatus = function()
-        return statusText
-    end,
-    uninstall = function()
-        pcall(stopWatcher)
-        uninstallM2AutoFaceHook()
-        uninstallHeavyBind()
-    end,
-}
+        end,
+    }
 end)()
 
 -- ===================== DETECÇÃO DE GOLPES ==========================
@@ -4820,7 +3635,6 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
         return
     end
     if model == lc then
-        autoFace.onCritWindup(preSpeed, postSpeed, remapClip)
         return
     end
     if not isAlive(model) then
@@ -5105,22 +3919,6 @@ local function onNetEvent(eventName, ...)
     elseif eventName == "StyleCritWindup" then
         local name, preSpeed, postSpeed, remapClip = ...
         handleCritWindup(name, preSpeed, postSpeed, remapClip)
-
-    elseif eventName == "CombatM2Swing" then
-        local speed, isSwing, canceled = ...
-        autoFace.onServerSwing(speed, isSwing, canceled)
-
-    elseif eventName == "CombatM2Response" then
-        local code = ...
-        autoFace.onServerResponse(code)
-
-    elseif eventName == "StyleCritImpact" then
-        local attackerName, targetName = ...
-        autoFace.onHitEvent("StyleCritImpact", attackerName, targetName)
-
-    elseif eventName == "M2Hit" or eventName == "M2Blocked" or eventName == "M2GuardBroken" then
-        local attackerName, victimName = ...
-        autoFace.onHitEvent(eventName, attackerName, victimName)
 
     elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
         local attackerName, victimName = ...
@@ -5581,7 +4379,6 @@ end))
 
 track(LocalPlayer.CharacterAdded:Connect(function()
     state.hits = {}
-    autoFace.cancel("respawn")
     state.heldBlock = false
     state.blockReleaseAt = 0
     state.pendingCounterAt = nil
@@ -5680,17 +4477,6 @@ local function setAutoCounter(v)
         state.counterAttempts = 0
         state.counterVerifyAt = nil
         state.counterBaseBusy = nil
-    end
-    if refreshUI then
-        refreshUI()
-    end
-end
-
-local function setAutoFaceR(v)
-    v = v and true or false
-    CONFIG.AutoFaceR = v
-    if not v then
-        autoFace.cancel("off")
     end
     if refreshUI then
         refreshUI()
@@ -7067,7 +5853,7 @@ addRefresh(function()
         state.focusLabel.Text = state.focusCtl.status()
     end
 end)
-addInfo("Com o foco ligado, o script escolhe automaticamente a pessoa na frente (dentro do FOV e do alcance) e só reage a ela: Auto Parry, Auto Counter e a virada/puxão do R ignoram quem atacar por trás ou de fora do foco. A tecla do foco (SETTINGS, padrão T) alterna manualmente entre os jogadores/NPCs próximos; se o alvo morrer ou sair do alcance, o foco volta a escolher sozinho.", 60)
+addInfo("Com o foco ligado, o script escolhe automaticamente a pessoa na frente (dentro do FOV e do alcance) e só reage a ela: Auto Parry e Auto Counter ignoram quem atacar por trás ou de fora do foco. A tecla do foco (SETTINGS, padrão T) alterna manualmente entre os jogadores/NPCs próximos; se o alvo morrer ou sair do alcance, o foco volta a escolher sozinho.", 60)
 addInfo("Anti Bug M1: não ativa o Block quando o M1 vai errar (desvio lateral/evasiva com iframes).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
 -- ================= PÁGINA: AUTO COUNTER ============================
@@ -7119,43 +5905,6 @@ end, function(v)
 end)
 addInfo("O giro acontece no instante em que o Auto Counter aperta o R: a câmera vai até o ângulo configurado (30° a 360°) e volta uma única vez, terminando no ponto exato de antes do R quando o golpe acerta. As velocidades são o máximo permitido: se o tempo até o hit for curto, o ângulo diminui em vez de acelerar.", 48)
 
-addSection("VIRADA NO R / M2 / HEAVY (MANUAL)")
-addToggle("Virada automática no R/M2/Heavy", function()
-    return CONFIG.AutoFaceR
-end, setAutoFaceR)
-addSlider("Alcance do alvo (virada no R)", 4, 40, 1, 0, " studs",
-    function() return CONFIG.AutoFaceRange end,
-    function(v) CONFIG.AutoFaceRange = math.clamp(math.floor(v + 0.5), 4, 40) end)
-addSlider("Graus para o lado (SIDE_ANGLE)", 0, 180, 5, 0, "°",
-    function() return CONFIG.SIDE_ANGLE end,
-    function(v) CONFIG.SIDE_ANGLE = math.clamp(math.floor(v + 0.5), 0, 180) end)
-addSegmented("Lado da virada", {
-    { label = "Esq", value = "esq" },
-    { label = "Dir", value = "dir" },
-}, function()
-    return CONFIG.HeavyTurnSide or "dir"
-end, function(v)
-    CONFIG.HeavyTurnSide = v
-end)
-addSlider("Velocidade do giro (TURN_SPEED, graus/s)", 30, 1440, 10, 0, " °/s",
-    function() return CONFIG.TURN_SPEED end,
-    function(v) CONFIG.TURN_SPEED = math.clamp(math.floor(v + 0.5), 30, 1440) end)
-addSlider("Tempo até o hit (HIT_DELAY, ms)", 100, 3000, 10, 0, " ms",
-    function() return math.floor((tonumber(CONFIG.HIT_DELAY) or 0.45) * 1000 + 0.5) end,
-    function(v) CONFIG.HIT_DELAY = math.clamp(math.floor(v + 0.5), 100, 3000) / 1000 end)
-addSlider("Voltar antes do hit (RETURN_EARLY, ms)", 0, 1500, 10, 0, " ms",
-    function() return math.floor((tonumber(CONFIG.RETURN_EARLY) or 0.15) * 1000 + 0.5) end,
-    function(v) CONFIG.RETURN_EARLY = math.clamp(math.floor(v + 0.5), 0, 1500) / 1000 end)
-addSlider("Força do puxão (studs)", 0, 12, 1, 0, " studs",
-    function() return CONFIG.HeavyPullStuds end,
-    function(v) CONFIG.HeavyPullStuds = math.clamp(math.floor(v + 0.5), 0, 12) end)
-autoFace.uiStatus = addInfo("", 30)
-if addRefresh then
-    addRefresh(function()
-        autoFace.uiStatus.Text = autoFace.getStatus()
-    end)
-end
-addInfo("Funciona em TODO R/M2/Heavy enquanto ligada: manual (tecla, gamepad ou botão touch) e o R do Auto Counter. No aperto, o personagem vira pelos graus configurados (0 = encara o inimigo, 90 = de lado, 180 = de costas) para o lado escolhido. Depois do atraso configurado, ele puxa de volta para o oponente: gira até encarar o inimigo e avança na direção dele (força em studs) durante o tempo do puxão, terminando antes do hit. Só considera alvos vivos dentro do alcance (jogadores e NPCs/bonecos); não mexe na câmera nem em outras teclas.", 84)
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
@@ -7524,7 +6273,7 @@ task.spawn(function()
                 state.counters or 0
             )
             if state.ui then
-                local anyOn = CONFIG.AutoParry or CONFIG.AutoCounter or CONFIG.AutoFaceR or CONFIG.APBreaker
+                local anyOn = CONFIG.AutoParry or CONFIG.AutoCounter or CONFIG.APBreaker
                 if state.ui.pill then
                     state.ui.pill.BackgroundColor3 = anyOn and Color3.fromRGB(32, 132, 82) or THEME.panel2
                     state.ui.pillDot.BackgroundColor3 = anyOn and Color3.fromRGB(110, 240, 165) or THEME.off
@@ -7547,10 +6296,10 @@ task.spawn(function()
                     if r.ping then r.ping.Text = tostring(ms) .. " ms" end
                     if r.parry then r.parry.Text = tostring(state.parries or 0) end
                     if r.counter then r.counter.Text = tostring(state.counters or 0) end
-                    if r.r then r.r.Text = CONFIG.AutoFaceR and "ON" or "OFF" end
+                    if r.r then r.r.Text = (state.rTurn and state.rTurn.isActive and state.rTurn.isActive()) and "ON" or "OFF" end
                 end
-                if state.ui.footR and autoFace and autoFace.getStatus then
-                    local okS, st = pcall(autoFace.getStatus)
+                if state.ui.footR and state.rTurn and state.rTurn.getStatus then
+                    local okS, st = pcall(state.rTurn.getStatus)
                     if okS and type(st) == "string" then
                         state.ui.footR.Text = st
                     end
@@ -7581,8 +6330,7 @@ function api.Destroy()
     stopAPBreaker()
     stopCounterCamSpin()
     state.parryLook.stop()
-    autoFace.cancel("unload")
-    autoFace.uninstall()
+    state.rTurn.destroy()
     for _, c in ipairs(conns) do
         pcall(function()
             c:Disconnect()
