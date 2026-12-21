@@ -1337,14 +1337,16 @@ local CONFIG = {
     CounterCamReturnLeadMs = 0,    -- ms antes do hit para a câmera já estar de volta ao ponto original
 
     -- ----- VIRADA NO R / M2 / HEAVY (manual, independente do Auto Counter) -----
+    -- Preset legit: vira 90° de lado em 0,2s, segura virado no windup e puxa
+    -- de volta para o oponente em 0,55s avançando 3 studs no instante do hit.
     AutoFaceR = true,          -- liga/desliga: virada automática em todo R/M2/Heavy (tecla, gamepad, touch)
     AutoFaceRange = 16,        -- distância máx. (studs) para escolher o inimigo válido mais próximo
-    AutoFaceSmoothMs = 450,    -- velocidade da virada: ms para girar 90° (0 = instantânea; até 5000 = bem devagar)
+    AutoFaceSmoothMs = 200,    -- velocidade da virada: ms para girar 90° (0 = instantânea; até 2000 = bem devagar)
     HeavyTurnDeg = 90,         -- graus que vira no aperto do R (0 a 720: acima de 360 dá volta completa)
     HeavyTurnSide = "dir",     -- "esq" ou "dir": para que lado vira no aperto
-    HeavyPullDelayMs = 120,    -- atraso (ms) depois do R para começar a puxar de volta para o oponente
-    HeavyPullMs = 450,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
-    HeavyPullStuds = 4,        -- distância máx. (studs) que avança/puxa até o oponente
+    HeavyPullDelayMs = 120,    -- atraso (ms) de reserva depois do R para começar a puxar de volta (quando o hit ainda não é conhecido)
+    HeavyPullMs = 550,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
+    HeavyPullStuds = 3,        -- distância máx. (studs) que avança/puxa até o oponente
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
@@ -1354,7 +1356,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 4,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 5,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1508,7 +1510,18 @@ do
             CONFIG.AutoFaceSmoothMs = 450
         end
     end
-    CONFIG.AutoFaceCfgV = 4
+    if faceCfgV < 5 then
+        -- Preset legit pedido: aplica uma vez por cima de configs antigos.
+        CONFIG.AutoFaceR = true
+        CONFIG.AutoFaceRange = 16
+        CONFIG.HeavyTurnDeg = 90
+        CONFIG.HeavyTurnSide = "dir"
+        CONFIG.AutoFaceSmoothMs = 200
+        CONFIG.HeavyPullDelayMs = 120
+        CONFIG.HeavyPullMs = 550
+        CONFIG.HeavyPullStuds = 3
+    end
+    CONFIG.AutoFaceCfgV = 5
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3594,7 +3607,7 @@ local function getAutoFaceRange()
 end
 
 local function getAutoFaceSmoothSec()
-    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 450) / 1000, 0, 5)
+    return math.clamp((tonumber(CONFIG.AutoFaceSmoothMs) or 200) / 1000, 0, 5)
 end
 
 local function getHeavyTurnOffset()
@@ -3608,7 +3621,7 @@ local function getHeavyTurnOffset()
 end
 
 local function getHeavyPullStuds()
-    return math.clamp(tonumber(CONFIG.HeavyPullStuds) or 4, 0, 12)
+    return math.clamp(tonumber(CONFIG.HeavyPullStuds) or 3, 0, 12)
 end
 
 local function unbindDriveStep()
@@ -3775,7 +3788,7 @@ local function driveStep()
             local enemyYaw = d.enemyYaw
             local offset = getHeavyTurnOffset()
             local delay = math.clamp((tonumber(CONFIG.HeavyPullDelayMs) or 120) / 1000, 0, 0.5)
-            local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 450) / 1000, 0.03, 2.0)
+            local pullMs = math.clamp((tonumber(CONFIG.HeavyPullMs) or 550) / 1000, 0.03, 2.0)
             local spinGoal = enemyYaw + offset
             if math.abs(offset) < 1e-4 then
                 d.spinDone = true
