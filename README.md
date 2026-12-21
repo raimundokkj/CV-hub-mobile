@@ -13,6 +13,10 @@
                     não confirmar, chama o próprio M2.OnM2Activated() do
                     jogo (com a identidade do thread ajustada para 2).
                     O delay é configurado em MILISSEGUNDOS (CounterDelayMs).
+   * GIRO DE CÂMERA (opcional) -> no instante em que o Auto Counter aperta
+                     o R, gira a câmera até o ângulo configurado (30° a
+                     360°) e volta, com velocidade de ida e de volta
+                     ajustáveis (aba COUNTER > Câmera no Counter).
 
   FOV (campo de visão):
    * ParryFOV e CounterFOV vão de 30 a 360 graus (direção da câmera).
@@ -1299,6 +1303,13 @@ local CONFIG = {
     CounterMaxAttempts = 3,    -- tentativas se o M2 não confirmar (ex.: lockout curto após soltar o block)
     CounterRetryDelayMs = 50,  -- espera (ms) entre tentativas
 
+    -- ----- CÂMERA NO COUNTER (giro ao usar o R) -----
+    CounterCamSpin = false,        -- gira a câmera no instante em que o Auto Counter aperta o R
+    CounterCamSpinDegrees = 180,   -- ângulo do giro (30 a 360 graus)
+    CounterCamSpinOutSpeed = 720,  -- velocidade da ida (graus por segundo)
+    CounterCamSpinBackSpeed = 720, -- velocidade da volta (graus por segundo)
+    CounterCamSpinLeft = false,    -- true = gira para a esquerda; false = gira para a direita
+
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
     -- O script compensa isso automaticamente ao agendar o Block() e o
@@ -2453,6 +2464,101 @@ task.spawn(function()
     end
 end)
 
+-- ===================== GIRO DE CÂMERA NO COUNTER ====================
+-- Gira a visão no instante em que o R (M2) é usado e volta suavemente.
+-- Ida e volta têm velocidades independentes e o ângulo vai de 30° a 360°.
+local COUNTER_CAM_BIND = "GakuranAutoCombat_CounterCamSpin"
+local counterCamSpin = {
+    active = false,
+    phase = "out",
+    offset = 0,
+    total = 0,
+    dir = -1,
+    outSpeed = 720,
+    backSpeed = 720,
+}
+
+local function stopCounterCamSpin()
+    if not counterCamSpin.active then
+        return
+    end
+    counterCamSpin.active = false
+    pcall(function()
+        RunService:UnbindFromRenderStep(COUNTER_CAM_BIND)
+    end)
+end
+
+-- Pivô do giro: orbita em volta da cabeça (3ª pessoa) ou gira no próprio
+-- eixo da câmera (1ª pessoa). Assim o personagem continua centralizado.
+local function counterSpinPivot(camera)
+    local char = getLocalChar()
+    if char then
+        local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+        if head then
+            local dist = (camera.CFrame.Position - head.Position).Magnitude
+            if dist > 1.5 then
+                return head.Position
+            end
+        end
+    end
+    return camera.CFrame.Position
+end
+
+local function startCounterCamSpin()
+    if not CONFIG.CounterCamSpin then
+        return
+    end
+    if counterCamSpin.active then
+        return
+    end
+    if not Workspace.CurrentCamera then
+        return
+    end
+
+    counterCamSpin.total = math.clamp(tonumber(CONFIG.CounterCamSpinDegrees) or 180, 30, 360)
+    counterCamSpin.outSpeed = math.max(1, tonumber(CONFIG.CounterCamSpinOutSpeed) or 720)
+    counterCamSpin.backSpeed = math.max(1, tonumber(CONFIG.CounterCamSpinBackSpeed) or 720)
+    counterCamSpin.dir = CONFIG.CounterCamSpinLeft and 1 or -1
+    counterCamSpin.offset = 0
+    counterCamSpin.phase = "out"
+    counterCamSpin.active = true
+
+    RunService:BindToRenderStep(COUNTER_CAM_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+        if not counterCamSpin.active then
+            return
+        end
+        local camera = Workspace.CurrentCamera
+        if not camera then
+            stopCounterCamSpin()
+            return
+        end
+
+        if counterCamSpin.phase == "out" then
+            local step = counterCamSpin.outSpeed * dt
+            local remain = counterCamSpin.total - counterCamSpin.offset
+            if step >= remain then
+                step = remain
+                counterCamSpin.phase = "back"
+            end
+            counterCamSpin.offset = counterCamSpin.offset + step
+        else
+            local step = counterCamSpin.backSpeed * dt
+            if step >= counterCamSpin.offset then
+                step = counterCamSpin.offset
+            end
+            counterCamSpin.offset = counterCamSpin.offset - step
+        end
+
+        local pivot = counterSpinPivot(camera)
+        local yaw = math.rad(counterCamSpin.dir * counterCamSpin.offset)
+        camera.CFrame = CFrame.new(pivot) * CFrame.Angles(0, yaw, 0) * (camera.CFrame - pivot)
+
+        if counterCamSpin.phase == "back" and counterCamSpin.offset <= 0.001 then
+            stopCounterCamSpin()
+        end
+    end)
+end
+
 local function fireCounterInput()
     local keyFn = function()
         if not CONFIG.CounterUseKeyPress then
@@ -2606,8 +2712,12 @@ local function tryFireCounter()
     state.counterAttempts = state.counterAttempts + 1
     state.counterSrc = src
     state.counterBaseBusy = char:GetAttribute("CritBusyUntil")
+    if CONFIG.CounterCamSpin then
+        startCounterCamSpin()
+    end
     local how = fireCounterInput()
     if not how then
+        stopCounterCamSpin()
         log("Counter falhou: não conseguiu enviar a tecla nem chamar o módulo M2")
         state.pendingCounterSrc = nil
         state.pendingCounterFOV = nil
@@ -3488,6 +3598,7 @@ local function setAutoCounter(v)
     v = v and true or false
     CONFIG.AutoCounter = v
     if not v then
+        stopCounterCamSpin()
         state.pendingCounterAt = nil
         state.pendingCounterSrc = nil
         state.pendingCounterFOV = nil
@@ -3507,6 +3618,7 @@ local function setAutoAll(v)
     CONFIG.AutoParry = v
     CONFIG.AutoCounter = v
     if not v then
+        stopCounterCamSpin()
         state.hits = {}
         state.pendingCounterAt = nil
         state.pendingCounterSrc = nil
@@ -4563,6 +4675,32 @@ addSlider("FOV do Auto Counter (graus)", 30, 360, 5, 0, "°",
 addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
     function() return CONFIG.CounterMinIntervalMs end,
     function(v) CONFIG.CounterMinIntervalMs = math.floor(v + 0.5) end)
+
+addSection("CÂMERA NO COUNTER (R)")
+addToggle("Girar câmera ao usar o R", function()
+    return CONFIG.CounterCamSpin
+end, function(v)
+    CONFIG.CounterCamSpin = v
+    if not v then
+        stopCounterCamSpin()
+    end
+end)
+addSlider("Graus do giro", 30, 360, 5, 0, "°",
+    function() return CONFIG.CounterCamSpinDegrees end,
+    function(v) CONFIG.CounterCamSpinDegrees = math.clamp(math.floor(v + 0.5), 30, 360) end)
+addSlider("Velocidade de ida (graus/s)", 60, 3600, 30, 0, " °/s",
+    function() return CONFIG.CounterCamSpinOutSpeed end,
+    function(v) CONFIG.CounterCamSpinOutSpeed = math.floor(v + 0.5) end)
+addSlider("Velocidade de volta (graus/s)", 60, 3600, 30, 0, " °/s",
+    function() return CONFIG.CounterCamSpinBackSpeed end,
+    function(v) CONFIG.CounterCamSpinBackSpeed = math.floor(v + 0.5) end)
+addToggle("Girar para a esquerda", function()
+    return CONFIG.CounterCamSpinLeft
+end, function(v)
+    CONFIG.CounterCamSpinLeft = v
+end)
+addInfo("O giro acontece no instante em que o Auto Counter aperta o R: a câmera vai até o ângulo configurado (30° a 360°) na velocidade de ida e volta na velocidade de volta, terminando na mesma direção em que estava.", 40)
+
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
@@ -4943,6 +5081,7 @@ function api.Destroy()
         cfgSaveNow(true)
     end
     stopAPBreaker()
+    stopCounterCamSpin()
     for _, c in ipairs(conns) do
         pcall(function()
             c:Disconnect()
