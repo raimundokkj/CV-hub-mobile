@@ -1347,6 +1347,7 @@ local CONFIG = {
     HeavyPullDelayMs = 120,    -- atraso (ms) de reserva depois do R para começar a puxar de volta (quando o hit ainda não é conhecido)
     HeavyPullMs = 800,         -- duração (ms) do puxão de volta: giro até o oponente + avanço (quanto maior, mais lento)
     HeavyPullStuds = 3,        -- distância máx. (studs) que avança/puxa até o oponente
+    HeavySidePct = 75,         -- % do windup do R que o personagem fica virado de lado/costas antes de puxar
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
@@ -1356,7 +1357,7 @@ local CONFIG = {
     FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
     FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
     FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
-    AutoFaceCfgV = 6,          -- versão do config da virada do R (migração automática)
+    AutoFaceCfgV = 7,          -- versão do config da virada do R (migração automática)
 
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
@@ -1532,7 +1533,11 @@ do
         CONFIG.HeavyPullMs = 800
         CONFIG.HeavyPullStuds = 3
     end
-    CONFIG.AutoFaceCfgV = 6
+    if faceCfgV < 7 then
+        CONFIG.AutoFaceR = true
+        CONFIG.HeavySidePct = 75
+    end
+    CONFIG.AutoFaceCfgV = 7
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -3837,11 +3842,10 @@ local function driveStep()
             local smooth = getAutoFaceSmoothSec()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
 
-            -- O puxão tem que TERMINAR antes do 1º hit (para o hitbox já
-            -- sair virado para o oponente e pegar os 2 hits). A janela é
-            -- ancorada no hit previsto: termina `lead` antes dele e dura o
-            -- menor entre o configurado (HeavyPullMs) e o espaço que sobra
-            -- depois do giro inicial (que fica com até 45% do windup).
+            -- O puxão termina `lead` antes do 1º hit (mira já no oponente para
+            -- pegar os 2 hits). O personagem fica virado de lado/costas por
+            -- "Tempo virado de lado (% do windup)" do windup; o puxão ocupa
+            -- o resto (limitado também por HeavyPullMs).
             local pullStart, pullEnd, pullDurCur
             if firstHit then
                 local lead = 0.03
@@ -3850,14 +3854,19 @@ local function driveStep()
                     endAt = d.pressAt + 0.06
                 end
                 local avail = math.max(0.05, endAt - d.pressAt)
-                local spinNeed = (math.abs(offset) / math.rad(90)) * getAutoFaceSmoothSec() + 0.12
-                if spinNeed > avail * 0.45 then
-                    spinNeed = avail * 0.45
-                end
-                pullDurCur = math.min(pullMs, math.max(0.06, avail - spinNeed))
+                local holdPct = math.clamp((tonumber(CONFIG.HeavySidePct) or 75) / 100, 0.40, 0.92)
+                local holdWindow = avail * holdPct
+                -- Prazo para o giro inicial terminar: quanto antes ele chega
+                -- no ângulo, mais tempo fica virado de lado/costas.
+                d.spinDeadline = d.pressAt + holdWindow - 0.02
+                pullDurCur = math.min(pullMs, math.max(0.06, avail - holdWindow))
                 pullEnd = endAt
                 pullStart = pullEnd - pullDurCur
+                if d.stopAt < firstHit + 0.6 then
+                    d.stopAt = firstHit + 0.6
+                end
             else
+                d.spinDeadline = nil
                 pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
                 if d.spinDone and pullStart < d.spinDoneAt then
                     pullStart = d.spinDoneAt + delay
@@ -3949,6 +3958,19 @@ local function driveStep()
                         local accel = math.clamp(0.22 + 0.78 * (elapsed / 0.10), 0.22, 1)
                         local decel = math.clamp(0.30 + 0.70 * (absRem / 0.45), 0.30, 1)
                         local rate = maxRate * d.speedVar * accel * decel
+                        if d.spinDeadline then
+                            -- Se a velocidade configurada não terminar o giro
+                            -- dentro da janela "virado de lado", acelera só o
+                            -- necessário para chegar no ângulo e segurar nele.
+                            local timeLeft = d.spinDeadline - now
+                            if timeLeft < 0.02 then
+                                timeLeft = 0.02
+                            end
+                            local needed = absRem / (timeLeft * math.max(d.speedVar, 0.5))
+                            if needed > rate then
+                                rate = needed
+                            end
+                        end
                         local maxStep = rate * dt
                         if absRem <= maxStep + 0.004 then
                             -- Encostou no ângulo: pequeno overshoot e acomoda
@@ -7230,6 +7252,9 @@ addSlider("Atraso para puxar de volta (ms)", 0, 500, 5, 0, " ms",
 addSlider("Tempo do puxão de volta (ms)", 30, 3000, 10, 0, " ms",
     function() return CONFIG.HeavyPullMs end,
     function(v) CONFIG.HeavyPullMs = math.clamp(math.floor(v + 0.5), 30, 3000) end)
+addSlider("Tempo virado de lado (% do windup)", 40, 90, 1, 0, "%",
+    function() return CONFIG.HeavySidePct end,
+    function(v) CONFIG.HeavySidePct = math.clamp(math.floor(v + 0.5), 40, 90) end)
 addSlider("Força do puxão (studs)", 0, 12, 1, 0, " studs",
     function() return CONFIG.HeavyPullStuds end,
     function(v) CONFIG.HeavyPullStuds = math.clamp(math.floor(v + 0.5), 0, 12) end)
