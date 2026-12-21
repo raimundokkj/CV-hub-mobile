@@ -35,6 +35,13 @@
    * LOOK SPEED DO AUTO PARRY (aba PARRY) -> 0..100; na hora em que o Auto
                      Parry prensa o Block, puxa a mira (câmera) na direção do
                      agressor (0 = não puxa). Config: ParryLookSpeed.
+   * FOCO EM UM ALVO (1V1, aba PARRY) -> escolhe uma pessoa (a mais próxima
+                     da mira dentro do FOV/alcance) e só reage a ela: Auto
+                     Parry, Auto Counter e a virada/puxão do R ignoram quem
+                     atacar por trás ou de fora do foco. Tecla do foco
+                     (padrão T) alterna manualmente entre os jogadores/NPCs
+                     próximos. Config: FocusLock, FocusRange, FocusFOV,
+                     FocusKey.
 
   FOV (campo de visão):
    * ParryFOV e CounterFOV vão de 30 a 360 graus (direção da câmera).
@@ -1342,6 +1349,12 @@ local CONFIG = {
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
 
+    -- ----- FOCO EM UM ALVO (1V1) -----
+    FocusLock = true,          -- só dá parry, counter e puxa o R no alvo focado (ignora quem bate por trás/fora)
+    FocusRange = 30,           -- distância máx. (studs) para escolher/travar o foco
+    FocusFOV = 120,            -- campo de visão (graus) para escolher o foco automático
+    FocusKey = "T",            -- tecla para alternar o foco manual entre os jogadores/NPCs próximos
+
     -- ----- TIMING / AJUSTES FINOS -----
     -- GetNetworkPing() do Roblox é latência de ida (cliente -> servidor).
     -- O script compensa isso automaticamente ao agendar o Block() e o
@@ -2082,6 +2095,246 @@ state.parryLook = (function()
     return { start = start, stop = stop }
 end)()
 
+-- ===================== FOCO EM UM ALVO (1V1) ========================
+-- Escolhe UMA pessoa para o script focar (a mais próxima da mira dentro do
+-- FOV/alcance). Com o foco ligado, Auto Parry, Auto Counter e a virada/puxão
+-- do R só reagem a esse alvo: quem atacar por trás ou de fora é ignorado.
+state.focusCtl = (function()
+    local focus = { model = nil, manual = false, nextScanAt = 0 }
+
+    local function isFocusable(model)
+        if not model or model == getLocalChar() then
+            return false
+        end
+        if not model:IsA("Model") or not model:IsDescendantOf(Workspace) then
+            return false
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then
+            return false
+        end
+        if model:GetAttribute("Ragdoll") == true or model:GetAttribute("Downed") == true then
+            return false
+        end
+        return getHRP(model) ~= nil
+    end
+
+    local function angleAndDist(model)
+        local me = getLocalChar()
+        local myHrp = me and getHRP(me)
+        local hrp = model and getHRP(model)
+        if not myHrp or not hrp then
+            return nil, nil
+        end
+        local to = hrp.Position - myHrp.Position
+        local flat = Vector3.new(to.X, 0, to.Z)
+        local dist = flat.Magnitude
+        if dist < 1e-3 then
+            return 0, 0
+        end
+        local fwd = nil
+        local cam = Workspace.CurrentCamera
+        if cam then
+            local lv = cam.CFrame.LookVector
+            local f = Vector3.new(lv.X, 0, lv.Z)
+            if f.Magnitude > 0.05 then
+                fwd = f.Unit
+            end
+        end
+        if not fwd then
+            local lv = myHrp.CFrame.LookVector
+            local f = Vector3.new(lv.X, 0, lv.Z)
+            if f.Magnitude > 0.05 then
+                fwd = f.Unit
+            else
+                fwd = Vector3.new(0, 0, -1)
+            end
+        end
+        local ang = math.deg(math.acos(math.clamp(fwd:Dot(flat.Unit), -1, 1)))
+        return ang, dist
+    end
+
+    local function collectCandidates(range, fov, exclude)
+        local cands = {}
+        local seen = {}
+        local function consider(m)
+            if not m or seen[m] or m == exclude then
+                return
+            end
+            seen[m] = true
+            if not isFocusable(m) then
+                return
+            end
+            local a, d = angleAndDist(m)
+            if not a or not d or d > range then
+                return
+            end
+            if fov < 359.5 and a > fov * 0.5 then
+                return
+            end
+            cands[#cands + 1] = { m = m, score = a * 0.75 + d * 1.2 }
+        end
+        local plist = Players:GetPlayers()
+        for i = 1, #plist do
+            local plr = plist[i]
+            if plr ~= LocalPlayer then
+                consider(plr.Character)
+            end
+        end
+        local okC, ch = pcall(function()
+            return Workspace:GetChildren()
+        end)
+        if okC and type(ch) == "table" then
+            for i = 1, #ch do
+                local c = ch[i]
+                if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+                    consider(c)
+                end
+            end
+        end
+        table.sort(cands, function(x, y)
+            return x.score < y.score
+        end)
+        return cands
+    end
+
+    local function getRange()
+        return math.clamp(tonumber(CONFIG.FocusRange) or 30, 5, 80)
+    end
+
+    local function getFov()
+        return math.clamp(tonumber(CONFIG.FocusFOV) or 120, 30, 360)
+    end
+
+    local function getTarget()
+        if not CONFIG.FocusLock then
+            focus.model = nil
+            return nil
+        end
+        local now = os.clock()
+        local me = getLocalChar()
+        local myHrp = me and getHRP(me)
+        if not myHrp then
+            focus.model = nil
+            return nil
+        end
+        local range = getRange()
+        local fov = getFov()
+        local cur = focus.model
+        if cur and not isFocusable(cur) then
+            cur = nil
+            if focus.manual then
+                focus.manual = false
+            end
+        end
+        if cur then
+            local a, d = angleAndDist(cur)
+            if not d or d > range * 1.5 then
+                cur = nil
+            elseif not focus.manual and a and fov < 359.5 and a > math.max(fov * 0.5 + 20, 100) then
+                cur = nil
+            end
+        end
+        if focus.manual then
+            focus.model = cur
+            return cur
+        end
+        if cur then
+            focus.model = cur
+            return cur
+        end
+        if now < focus.nextScanAt then
+            return focus.model
+        end
+        focus.nextScanAt = now + 0.25
+        local cands = collectCandidates(range, fov, nil)
+        local best = cands[1] and cands[1].m or nil
+        if best and best ~= focus.model then
+            log("[Gakuran AC] Foco (1v1): " .. tostring(best.Name))
+        end
+        focus.model = best
+        return best
+    end
+
+    local function allows(model)
+        if not CONFIG.FocusLock then
+            return true
+        end
+        if not model then
+            return true
+        end
+        local ft = getTarget()
+        if not ft then
+            return false
+        end
+        return model == ft
+    end
+
+    local function cycle()
+        if not CONFIG.FocusLock then
+            return nil
+        end
+        local cands = collectCandidates(getRange(), getFov(), nil)
+        if #cands == 0 then
+            focus.model = nil
+            focus.manual = false
+            return nil
+        end
+        local idx = 0
+        for i = 1, #cands do
+            if cands[i].m == focus.model then
+                idx = i
+                break
+            end
+        end
+        local nextIdx = (idx % #cands) + 1
+        focus.model = cands[nextIdx].m
+        focus.manual = true
+        focus.nextScanAt = 0
+        local a, d = angleAndDist(focus.model)
+        log(string.format("[Gakuran AC] Foco manual: %s (%.1f studs, %.0f°)",
+            tostring(focus.model.Name), d or 0, a or 0))
+        return focus.model
+    end
+
+    local function setLock(on)
+        CONFIG.FocusLock = on and true or false
+        if not CONFIG.FocusLock then
+            focus.model = nil
+            focus.manual = false
+        end
+    end
+
+    local function status()
+        if not CONFIG.FocusLock then
+            return "Foco (1v1): desligado"
+        end
+        local ft = getTarget()
+        if not ft then
+            return "Foco (1v1): nenhum alvo na frente (parry/counter/R ignoram quem atacar)"
+        end
+        local a, d = angleAndDist(ft)
+        local mode = focus.manual and "manual (tecla)" or "automático"
+        return string.format("Foco (1v1): %s | %.1f studs | %.0f° da mira | %s",
+            tostring(ft.Name), d or 0, a or 0, mode)
+    end
+
+    local function clear()
+        focus.model = nil
+        focus.manual = false
+        focus.nextScanAt = 0
+    end
+
+    return {
+        get = getTarget,
+        allows = allows,
+        cycle = cycle,
+        setLock = setLock,
+        status = status,
+        clear = clear,
+    }
+end)()
+
 -- ========================= BLOCK (PARRY) ===========================
 local function releaseBlock(reason)
     if not state.heldBlock then
@@ -2101,6 +2354,9 @@ end
 
 local function pressBlock(kind, releaseAt, attacker)
     if not Block or not CONFIG.AutoParry then
+        return false
+    end
+    if attacker and not state.focusCtl.allows(attacker) then
         return false
     end
     local char = getLocalChar()
@@ -2149,6 +2405,9 @@ local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
     if type(hitTime) ~= "number" or hitTime ~= hitTime then
         return
     end
+    if not state.focusCtl.allows(src) then
+        return
+    end
     local now = serverNow()
     if hitTime < now - 0.05 then
         return -- golpe já passou
@@ -2192,6 +2451,9 @@ end
 
 local function scheduleCounter(src)
     if not CONFIG.AutoCounter or not M2 then
+        return
+    end
+    if not state.focusCtl.allows(src) then
         return
     end
     -- Se o R (M2/Heavy) estiver em cooldown, NÃO agenda o counter:
@@ -2935,6 +3197,13 @@ local function tryFireCounter()
         return
     end
 
+    if src and not state.focusCtl.allows(src) then
+        state.pendingCounterSrc = nil
+        state.pendingCounterFOV = nil
+        state.counterAttempts = 0
+        return
+    end
+
     -- SISTEMA DE RANGE + FOV: revalida o alvo na hora de disparar o M2
     if CONFIG.RangeCheckAtPress and src then
         local okSrc, dist = pcall(getDistance, src, char)
@@ -3147,6 +3416,21 @@ local function findNearestAutoFaceTarget(char, range)
         return nil, nil, nil
     end
     local myPos = hrp.Position
+    if CONFIG.FocusLock then
+        local ft = state.focusCtl.get()
+        if not ft then
+            return nil, nil, nil
+        end
+        local thrp = getHRP(ft)
+        if not thrp then
+            return nil, nil, nil
+        end
+        local d = (thrp.Position - myPos).Magnitude
+        if d <= range then
+            return ft, d, d
+        end
+        return nil, nil, d
+    end
     local best, bestDist, nearestAny = nil, nil, nil
     local seen = {}
     local function consider(m)
@@ -5074,6 +5358,7 @@ local keys = {
     all     = resolveKey(CONFIG.ToggleAllKey),
     breaker = resolveKey(CONFIG.APBreakerKey),
     dsync   = resolveKey(CONFIG.DSyncKey),
+    focus   = resolveKey(CONFIG.FocusKey),
     menu    = resolveKey(CONFIG.MenuKey),
 }
 
@@ -5107,10 +5392,13 @@ local function applyCapturedKey(kc)
         elseif slot == "dsync" then
             CONFIG.DSyncKey = name
             keys.dsync = kc
+        elseif slot == "focus" then
+            CONFIG.FocusKey = name
+            keys.focus = kc
         end
         log(string.format(
             "[Gakuran AC] Tecla do %s definida: %s",
-            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or "Dsync")),
+            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or (slot == "focus" and "Foco" or "Dsync"))),
             tostring(name)
         ))
     end
@@ -5209,6 +5497,13 @@ track(UserInputService.InputBegan:Connect(function(input, processed)
     elseif cvhubMatchesBind(keys.dsync, input) then
         setDsync(not CONFIG.DSync)
         log(("[Gakuran AC] Dsync: %s"):format(CONFIG.DSync and "ON" or "OFF"))
+    elseif cvhubMatchesBind(keys.focus, input) then
+        if CONFIG.FocusLock then
+            local fm = state.focusCtl.cycle()
+            if not fm then
+                log("[Gakuran AC] Foco (1v1): nenhum jogador/NPC na frente dentro do alcance")
+            end
+        end
     elseif cvhubMatchesBind(keys.all, input) then
         -- fallback caso o bind do CAS não esteja ativo; o debounce evita
         -- toggle duplicado quando o CAS e o InputBegan disparam juntos
@@ -5831,6 +6126,8 @@ local function addKeybindRow(text, slot)
                 key = CONFIG.ToggleCounterKey
             elseif slot == "breaker" then
                 key = CONFIG.APBreakerKey
+            elseif slot == "focus" then
+                key = CONFIG.FocusKey
             else
                 key = CONFIG.DSyncKey
             end
@@ -6080,6 +6377,27 @@ addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
 addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.ParryLookSpeed end,
     function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
+
+addSection("FOCO EM UM ALVO (1V1)")
+addToggle("Focar em um alvo (1v1)", function()
+    return CONFIG.FocusLock
+end, function(v)
+    state.focusCtl.setLock(v)
+    if refreshUI then refreshUI() end
+end)
+addSlider("Alcance do foco (studs)", 5, 80, 1, 0, " studs",
+    function() return CONFIG.FocusRange end,
+    function(v) CONFIG.FocusRange = math.clamp(math.floor(v + 0.5), 5, 80) end)
+addSlider("FOV do foco (graus)", 30, 360, 5, 0, "°",
+    function() return CONFIG.FocusFOV end,
+    function(v) CONFIG.FocusFOV = math.clamp(math.floor(v + 0.5), 30, 360) end)
+state.focusLabel = addInfo("", 30)
+addRefresh(function()
+    if state.focusLabel then
+        state.focusLabel.Text = state.focusCtl.status()
+    end
+end)
+addInfo("Com o foco ligado, o script escolhe automaticamente a pessoa na frente (dentro do FOV e do alcance) e só reage a ela: Auto Parry, Auto Counter e a virada/puxão do R ignoram quem atacar por trás ou de fora do foco. A tecla do foco (SETTINGS, padrão T) alterna manualmente entre os jogadores/NPCs próximos; se o alvo morrer ou sair do alcance, o foco volta a escolher sozinho.", 60)
 addInfo("Anti Bug M1: não ativa o Block quando o M1 vai errar (desvio lateral/evasiva com iframes).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
 -- ================= PÁGINA: AUTO COUNTER ============================
@@ -6238,6 +6556,7 @@ end, setParryActivationMode)
 addKeybindRow("Tecla do Auto Counter", "counter")
 addKeybindRow("Tecla do AP Breaker", "breaker")
 addKeybindRow("Tecla do Dsync", "dsync")
+addKeybindRow("Tecla do Foco (1v1)", "focus")
 addInfo("Clique no botão da tecla e aperte a nova tecla ou botão do mouse (Esc cancela).\nToggle = aperta e alterna ON/OFF; Hold = só fica ON enquanto segura.\nRightShift mostra/oculta a UI • F6 liga/desliga tudo • F9 abre o console do Roblox.\nMobile: use a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) ou os toggles do menu.", 65)
 
 addSection("DSYNC")
