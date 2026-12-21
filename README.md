@@ -3735,43 +3735,30 @@ local function driveStep()
             end
             local smooth = getAutoFaceSmoothSec()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
-
-            -- O puxão é sincronizado com o hit previsto do R: termina no
-            -- instante do hit. O personagem fica virado de lado/de costas
-            -- (ângulo configurado) durante o windup e só puxa para o oponente
-            -- na hora do hit. Se o R ainda não confirmou os hits, usa
-            -- spinDoneAt + atraso como reserva.
+            -- O puxão começa no instante previsto do hit (firstHit) e dura
+            -- pullMs: antes disso o personagem fica virado de lado/de costas
+            -- no ângulo configurado, girando na velocidade dos ms escolhidos
+            -- (sem compressão). Reserva quando o hit ainda não é conhecido:
+            -- spinDoneAt + atraso configurado.
             local pullStart
-            local holdSec = 0.12
             if firstHit then
-                local baseStart = firstHit - pullMs
-                pullStart = baseStart
-                if not d.spinDone then
-                    -- Prazo para o giro inicial terminar com um respiro antes
-                    -- do puxão (mesmo se os ms configurados forem lentos).
-                    local spinDeadline = baseStart - holdSec
-                    if spinDeadline < d.pressAt + 0.03 then
-                        spinDeadline = d.pressAt + 0.03
-                    end
-                    d.spinDeadline = spinDeadline
-                end
+                pullStart = firstHit
             else
                 pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
             end
-            if d.spinDone then
-                pullStart = math.max(d.spinDoneAt, pullStart)
+            if d.spinDone and pullStart < d.spinDoneAt then
+                pullStart = d.spinDoneAt + delay
             end
             local pullEnd = pullStart + pullMs
 
             local goal
-            local pullingNow = false
-            if not d.spinDone or now < pullStart then
-                goal = spinGoal
-            elseif now < pullEnd then
-                pullingNow = true
+            local pullingNow = (now >= pullStart and now < pullEnd)
+            if pullingNow then
                 local p = math.clamp((now - pullStart) / pullMs, 0, 1)
                 local e = p * p * (3 - 2 * p)
                 goal = enemyYaw + offset * (1 - e)
+            elseif now < pullStart then
+                goal = spinGoal
             else
                 goal = enemyYaw
             end
@@ -3787,7 +3774,7 @@ local function driveStep()
                             d.pullLeft = d.pullLeft - stepLen
                             if not d.pulled then
                                 d.pulled = true
-                                setStatus(string.format("Auto R: puxando para %s (%.1f studs em %dms)",
+                                setStatus(string.format("Auto R (hit): puxando para %s (%.1f studs em %dms)",
                                     target.Name, pullStuds, math.floor(pullMs * 1000 + 0.5)))
                             end
                         end
@@ -3810,12 +3797,10 @@ local function driveStep()
                 end
             else
                 local rate = maxRate
-                if not d.spinDone and firstHit and d.spinDeadline then
-                    -- Garante que o giro termina antes do puxão: se os ms
-                    -- configurados não couberem no windup, acelera só o
-                    -- necessário para terminar no prazo (e ficar virado de
-                    -- lado/de costas até o hit).
-                    local timeLeft = d.spinDeadline - now
+                if pullingNow then
+                    -- No puxão, garante chegar encarando o inimigo ao fim do
+                    -- tempo do puxão mesmo que os ms configurados sejam lentos.
+                    local timeLeft = pullEnd - now
                     if timeLeft < 0.02 then
                         timeLeft = 0.02
                     end
@@ -3837,7 +3822,7 @@ local function driveStep()
                     d.spinDoneAt = now
                     if firstHit then
                         setStatus(string.format(
-                            "Auto R: giro de %.0f° completo; segurando até o hit para puxar para %s",
+                            "Auto R: giro de %.0f° completo; segurando virado até o hit para puxar para %s",
                             math.deg(math.abs(offset)), target.Name))
                     else
                         setStatus(string.format(
@@ -3848,12 +3833,7 @@ local function driveStep()
             end
             if smooth > 0.001 and maxRate and maxRate > 0 then
                 local need = math.abs(goal - d.yaw) / maxRate
-                local extra = 0
-                if d.spinDone or firstHit then
-                    extra = math.max(0, pullEnd - now)
-                else
-                    extra = delay + pullMs
-                end
+                local extra = math.max(0, pullEnd - now)
                 if d.stopAt < now + need + extra + 0.4 then
                     d.stopAt = now + need + extra + 0.4
                 end
@@ -4392,7 +4372,7 @@ local function onHeavyAction(actionName, inputState, inputObject)
         local ctx = beginPressAim(char, "R tecla")
         if ctx then
             task.defer(function()
-                pcall(confirmPress, ctx, char, "R tecla", 0.12)
+                pcall(confirmPress, ctx, char, "R tecla", 0.3)
             end)
         end
     end)
@@ -4442,7 +4422,7 @@ local function onHeavyKeyInput(input, processed)
         local ctx = beginPressAim(char, "R tecla")
         if ctx then
             task.defer(function()
-                pcall(confirmPress, ctx, char, "R tecla", 0.12)
+                pcall(confirmPress, ctx, char, "R tecla", 0.3)
             end)
         end
     end)
@@ -4567,7 +4547,7 @@ installM2AutoFaceHook = function()
             end
             local r1, r2, r3 = m2OrigOnM2Activated(...)
             if ctx then
-                pcall(confirmPress, ctx, char, "R", 0.1)
+                pcall(confirmPress, ctx, char, "R", 0.2)
             end
             return r1, r2, r3
         end
@@ -6749,9 +6729,9 @@ addSlider("Alcance do alvo (virada no R)", 4, 40, 1, 0, " studs",
 addSlider("Graus da virada no aperto do R", 0, 720, 5, 0, "°",
     function() return CONFIG.HeavyTurnDeg end,
     function(v) CONFIG.HeavyTurnDeg = math.clamp(math.floor(v + 0.5), 0, 720) end)
-addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 5000, 50, 0, " ms",
+addSlider("Velocidade da virada (ms a cada 90°; 0 = na hora)", 0, 2000, 25, 0, " ms",
     function() return CONFIG.AutoFaceSmoothMs end,
-    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 5000) end)
+    function(v) CONFIG.AutoFaceSmoothMs = math.clamp(math.floor(v + 0.5), 0, 2000) end)
 addSegmented("Lado da virada", {
     { label = "Esq", value = "esq" },
     { label = "Dir", value = "dir" },
