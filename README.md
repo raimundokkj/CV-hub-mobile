@@ -3474,6 +3474,7 @@ local drive = {
     spinDone = false,
     spinDoneAt = 0,
     spinDeadline = nil,
+    pullFromYaw = nil,
     spinStartAt = 0,
     speedVar = 1,
     overshootAmt = 0,
@@ -3705,6 +3706,7 @@ local function stopDrive(restore)
     d.spinDone = false
     d.spinDoneAt = 0
     d.spinDeadline = nil
+    d.pullFromYaw = nil
 end
 
 -- Verifica se há alvo e só registra o status no aperto do R: a rotação em si
@@ -3835,16 +3837,34 @@ local function driveStep()
             local smooth = getAutoFaceSmoothSec()
             local maxRate = (smooth > 0.001) and (math.rad(90) / smooth) or nil
 
-            local pullStart
+            -- O puxão tem que TERMINAR antes do 1º hit (para o hitbox já
+            -- sair virado para o oponente e pegar os 2 hits). A janela é
+            -- ancorada no hit previsto: termina `lead` antes dele e dura o
+            -- menor entre o configurado (HeavyPullMs) e o espaço que sobra
+            -- depois do giro inicial (que fica com até 45% do windup).
+            local pullStart, pullEnd, pullDurCur
             if firstHit then
-                pullStart = firstHit
+                local lead = 0.03
+                local endAt = firstHit - lead
+                if endAt < d.pressAt + 0.06 then
+                    endAt = d.pressAt + 0.06
+                end
+                local avail = math.max(0.05, endAt - d.pressAt)
+                local spinNeed = (math.abs(offset) / math.rad(90)) * getAutoFaceSmoothSec() + 0.12
+                if spinNeed > avail * 0.45 then
+                    spinNeed = avail * 0.45
+                end
+                pullDurCur = math.min(pullMs, math.max(0.06, avail - spinNeed))
+                pullEnd = endAt
+                pullStart = pullEnd - pullDurCur
             else
                 pullStart = (d.spinDone and d.spinDoneAt or math.huge) + delay
+                if d.spinDone and pullStart < d.spinDoneAt then
+                    pullStart = d.spinDoneAt + delay
+                end
+                pullDurCur = pullMs
+                pullEnd = pullStart + pullDurCur
             end
-            if d.spinDone and pullStart < d.spinDoneAt then
-                pullStart = d.spinDoneAt + delay
-            end
-            local pullEnd = pullStart + pullMs
 
             local pullingNow = (now >= pullStart and now < pullEnd)
             if pullingNow then
@@ -3853,29 +3873,35 @@ local function driveStep()
                 if d.spinDoneAt == 0 then
                     d.spinDoneAt = now
                 end
+                if not d.pullFromYaw then
+                    d.pullFromYaw = d.yaw
+                end
+            else
+                d.pullFromYaw = nil
             end
 
             if pullingNow then
                 -- Puxão humanizado: ease-in-out suave (60% linear + 40%
                 -- smoothstep) no giro e no avanço, sem pico de velocidade.
-                local p = math.clamp((now - pullStart) / pullMs, 0, 1)
+                local p = math.clamp((now - pullStart) / pullDurCur, 0, 1)
                 local ss = p * p * (3 - 2 * p)
                 local e = 0.6 * p + 0.4 * ss
-                d.yaw = enemyYaw + offset * (1 - e)
+                local fromYaw = d.pullFromYaw or (enemyYaw + offset)
+                d.yaw = enemyYaw + (fromYaw - enemyYaw) * (1 - e)
                 d.rotated = true
                 local pullStuds = getHeavyPullStuds()
                 if pullStuds > 0 and d.pullLeft > 0 then
                     local remain = (dist or 0) - 2.0
                     if remain > 0.05 then
                         local velFactor = 0.6 + 0.4 * (6 * p * (1 - p))
-                        local stepLen = math.min(d.pullLeft, (pullStuds / pullMs) * dt * velFactor, remain)
+                        local stepLen = math.min(d.pullLeft, (pullStuds / pullDurCur) * dt * velFactor, remain)
                         if stepLen > 1e-4 then
                             newPos = pos + toFlat * stepLen
                             d.pullLeft = d.pullLeft - stepLen
                             if not d.pulled then
                                 d.pulled = true
-                                setStatus(string.format("Auto R (hit): puxando para %s (%.1f studs em %dms)",
-                                    target.Name, pullStuds, math.floor(pullMs * 1000 + 0.5)))
+                                setStatus(string.format("Auto R (antes do hit): puxando para %s (%.1f studs em %dms)",
+                                    target.Name, pullStuds, math.floor(pullDurCur * 1000 + 0.5)))
                             end
                         end
                     end
@@ -4018,6 +4044,7 @@ local function startDrive(char, pressAt, source)
     d.spinDoneAt = 0
     d.spinDeadline = nil
     d.settling = false
+    d.pullFromYaw = nil
     -- Humanização: pequeno tempo de reação (35-70ms), variação de
     -- velocidade por aperto (±12%) e overshoot de ~0,7°-1,5° que acomoda.
     d.spinStartAt = d.pressAt + 0.035 + math.random() * 0.035
