@@ -1325,7 +1325,7 @@ local CONFIG = {
     ShowMenuOnStart  = true,
 
     -- ----- AUTO PARRY -----
-    AntiBugM1 = true,           -- só ativa o parry de M1 se o hitbox do M1 for realmente acertar
+    OnlyFacingMe = true,       -- só levanta o parry quando o hit do M1 for realmente pegar em mim (atacante virado pra mim / dentro do hitbox)
     ParryM1   = true,          -- parar M1 dos inimigos
     ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
     ParryRange = 26,           -- distância máx. (studs) para considerar o inimigo
@@ -3849,16 +3849,16 @@ local function onHeartbeat()
                     end
                 end
             end
-            if inRange and CONFIG.AntiBugM1 and cur.kind == "M1" and cur.src then
+            if inRange and CONFIG.OnlyFacingMe and cur.kind == "M1" and cur.src then
                 local willHit, whyHit = cvhubM1WouldHit(
                     cur.src, char, getStyleKey(cur.src), cur.combo,
                     cur.t, now, getCombatConfig, getCombatUtils
                 )
                 if not willHit then
                     inRange = false
-                    cancelReason = "Anti Bug M1: " .. tostring(whyHit)
+                    cancelReason = "Only Facing Me: " .. tostring(whyHit)
                     cvhubDiag(state, CONFIG.Debug, string.format(
-                        "ANTIBUG M1 cancel src=%s combo=%s style=%s reason=%s hitIn=%.3f",
+                        "ONLYFACINGME M1 cancel src=%s combo=%s style=%s reason=%s hitIn=%.3f",
                         cur.src.Name, tostring(cur.combo), tostring(getStyleKey(cur.src)),
                         tostring(whyHit), cur.t - now
                     ))
@@ -5614,10 +5614,10 @@ addToggle("Parar Crit (M2) dos inimigos", function()
 end, function(v)
     CONFIG.ParryCrit = v
 end)
-addToggle("Anti Bug M1", function()
-    return CONFIG.AntiBugM1
+addToggle("Only Facing Me (só dá parry se o hit for pegar em mim)", function()
+    return CONFIG.OnlyFacingMe ~= false
 end, function(v)
-    CONFIG.AntiBugM1 = v
+    CONFIG.OnlyFacingMe = v and true or false
 end)
 addSlider("Antecedência do Block (lead)", 0, 120, 1, 0, " ms",
     function() return CONFIG.ParryLeadMs end,
@@ -5655,7 +5655,7 @@ addRefresh(function()
     end
 end)
 addInfo("Com o foco ligado, o script escolhe automaticamente a pessoa na frente (dentro do FOV e do alcance) e só reage a ela: Auto Parry e Auto Counter ignoram quem atacar por trás ou de fora do foco. A tecla do foco (SETTINGS, padrão T) alterna manualmente entre os jogadores/NPCs próximos; se o alvo morrer ou sair do alcance, o foco volta a escolher sozinho.", 60)
-addInfo("Anti Bug M1: não ativa o Block quando o M1 vai errar (desvio lateral/evasiva com iframes).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
+addInfo("Only Facing Me: só levanta o Block quando o M1 vai realmente acertar em você (atacante virado pra você / hitbox alcançando você); se o cara estiver de costas, virado pra outro lado ou você estiver fora do hitbox/evadindo, não sobe o parry.\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
 -- ================= PÁGINA: AUTO COUNTER ============================
 currentPage = addPage("counter", "COUNTER")
