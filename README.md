@@ -729,6 +729,20 @@ local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowSe
     if math.abs(p.X) <= maxX and math.abs(p.Y) <= maxY and math.abs(p.Z) <= maxZ then
         return true, "dentro"
     end
+    -- Fallback generoso: se o atacante está virado para mim (cone frontal
+    -- do jogo, dot >= 0.2) e dentro do alcance do golpe, considera que o
+    -- hit vai pegar em mim (evita falso negativo em M1 com passo/dash).
+    local lFlat = Vector3.new(lPos.X - aPos.X, 0, lPos.Z - aPos.Z)
+    local distFlat = lFlat.Magnitude
+    local aLook = aRoot.CFrame.LookVector
+    local lookFlat = Vector3.new(aLook.X, 0, aLook.Z)
+    if distFlat > 1e-3 and lookFlat.Magnitude > 1e-3 then
+        local dot = lookFlat.Unit:Dot(lFlat.Unit)
+        local reach = forwardOffset + (boxSize.Z * 0.5) + math.min(stepStuds, 8) + 4.5
+        if dot >= 0.2 and distFlat <= reach then
+            return true, "cone"
+        end
+    end
     return false, string.format("fora dx=%.2f dy=%.2f dz=%.2f", p.X, p.Y, p.Z)
 end
 
@@ -1325,13 +1339,15 @@ local CONFIG = {
     ShowMenuOnStart  = true,
 
     -- ----- AUTO PARRY -----
-    OnlyFacingMe = true,       -- só levanta o parry quando o hit do M1 for realmente pegar em mim (atacante virado pra mim / dentro do hitbox)
+    OnlyFacingMe = false,      -- só levanta o parry quando o hit do M1 for realmente pegar em mim (atacante virado pra mim / dentro do hitbox)
     ParryM1   = true,          -- parar M1 dos inimigos
     ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
     ParryRange = 26,           -- distância máx. (studs) para considerar o inimigo
     ParryLeadMs = 60,          -- ms ANTES do golpe para apertar o block
                                -- (60 ms = meio da janela de perfect block de 125 ms)
     BlockHoldAfterHitMs = 160, -- mantém o block apertado por + este tempo (ms) após o golpe
+    ParryMissChance = 0,       -- 0..100%: chance de NÃO dar parry em um golpe (0 = rage/dá parry em tudo; 100 = nunca)
+    ParryCfgV = 2,             -- versão do config do parry (migração)
 
     -- ----- AUTO COUNTER -----
     CounterDelayMs = 100,      -- delay (ms) depois do início do crit inimigo p/ apertar M2
@@ -1497,6 +1513,13 @@ do
     HIT_DELAY = math.clamp(tonumber(CONFIG.RTurnHitDelay) or HIT_DELAY or 0.45, 0.02, 5)
     RETURN_EARLY = math.clamp(tonumber(CONFIG.RTurnReturnEarly) or RETURN_EARLY or 0.15, 0, 5)
     CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
+end
+
+-- Migração do parry: garante o modo rage (OnlyFacingMe off, miss 0%) uma vez.
+if tonumber(CONFIG.ParryCfgV) ~= 2 then
+    CONFIG.OnlyFacingMe = false
+    CONFIG.ParryMissChance = 0
+    CONFIG.ParryCfgV = 2
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
@@ -2548,6 +2571,7 @@ local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
         end
     end
 
+    local missChance = math.clamp(tonumber(CONFIG.ParryMissChance) or 0, 0, 100)
     state.hits[#state.hits + 1] = {
         t = hitTime,
         tail = math.max(0.02, tail or msToSec(CONFIG.BlockHoldAfterHitMs)),
@@ -2556,6 +2580,7 @@ local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
         fallback = fallback and true or false,
         fov = (type(fov) == "number") and fov or CONFIG.ParryFOV,
         combo = combo,
+        miss = (missChance > 0) and (math.random() * 100 < missChance) or false,
     }
 end
 
@@ -3788,6 +3813,17 @@ local function onHeartbeat()
     end
 
     local cur = state.hits[1]
+    if cur.miss then
+        -- Miss chance: esse golpe foi sorteado para NÃO levar parry.
+        if CONFIG.Debug then
+            log(string.format("Parry ignorado (Miss chance) | %s de %s", tostring(cur.kind), tostring(cur.src and cur.src.Name)))
+        end
+        table.remove(state.hits, 1)
+        if state.heldBlock and now >= state.blockReleaseAt then
+            releaseBlock("done")
+        end
+        return
+    end
     -- O Block.lua envia o timestamp de servidor do cliente junto com o
     -- Activated. Disparar ~cvhubPressLead(CONFIG) antes do golpe mantem o
     -- timestamp dentro da janela de perfect block (0.125s), mesmo com ping.
@@ -5634,6 +5670,9 @@ addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
 addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.ParryLookSpeed end,
     function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
+addSlider("Miss chance do Auto Parry (%)", 0, 100, 1, 0, "%",
+    function() return CONFIG.ParryMissChance or 0 end,
+    function(v) CONFIG.ParryMissChance = math.clamp(math.floor(v + 0.5), 0, 100) end)
 
 addSection("FOCO EM UM ALVO (1V1)")
 addToggle("Focar em um alvo (1v1)", function()
@@ -5655,7 +5694,7 @@ addRefresh(function()
     end
 end)
 addInfo("Com o foco ligado, o script escolhe automaticamente a pessoa na frente (dentro do FOV e do alcance) e só reage a ela: Auto Parry e Auto Counter ignoram quem atacar por trás ou de fora do foco. A tecla do foco (SETTINGS, padrão T) alterna manualmente entre os jogadores/NPCs próximos; se o alvo morrer ou sair do alcance, o foco volta a escolher sozinho.", 60)
-addInfo("Only Facing Me: só levanta o Block quando o M1 vai realmente acertar em você (atacante virado pra você / hitbox alcançando você); se o cara estiver de costas, virado pra outro lado ou você estiver fora do hitbox/evadindo, não sobe o parry.\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
+addInfo("Only Facing Me (opcional, padrão OFF): só levanta o Block quando o M1 vai realmente acertar em você (atacante virado pra você / dentro do hitbox). Desligado = dá parry em tudo. Miss chance: 0% = rage (dá parry em todo golpe, padrão); valores maiores = chance de ignorar um golpe para parecer mais legit (100% = nunca dá parry).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
 -- ================= PÁGINA: AUTO COUNTER ============================
 currentPage = addPage("counter", "COUNTER")
