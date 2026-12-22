@@ -3252,17 +3252,19 @@ state.rTurn = (function()
             end
             local enemyYaw = math.atan2(-to.X, -to.Z)
             local elapsed = os.clock() - cur.pressAt
-            local hitDelay = tonumber(HIT_DELAY) or 0.45
-            local returnEarly = tonumber(RETURN_EARLY) or 0.15
+            local hitDelay = math.max(0.02, tonumber(HIT_DELAY) or 0.45)
+            local returnEarly = math.clamp(tonumber(RETURN_EARLY) or 0.15, 0, hitDelay)
+            local sideDeg = math.clamp(tonumber(SIDE_ANGLE) or 75, 0, 180)
             local returning = elapsed >= (hitDelay - returnEarly)
             local goal
             if returning then
                 goal = enemyYaw
             else
-                goal = enemyYaw + math.rad(tonumber(SIDE_ANGLE) or 75)
+                goal = enemyYaw + math.rad(sideDeg)
             end
             local diff = wrap(goal - cur.yaw)
-            local maxStep = math.rad(tonumber(TURN_SPEED) or 360) * dt
+            local turnSpeed = math.max(0, tonumber(TURN_SPEED) or 360)
+            local maxStep = math.rad(turnSpeed) * dt
             cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
             hrp2.CFrame = CFrame.new(myPos) * CFrame.Angles(0, cur.yaw, 0)
             pcall(function()
