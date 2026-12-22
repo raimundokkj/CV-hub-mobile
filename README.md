@@ -471,7 +471,21 @@ local function cvhubCritResolveTiming(state, model, getStyleKey, getCombatConfig
     if wCfg and wCfg > 0 then
         local outSpd = (sCfg and sCfg > 0) and sCfg or spd
         local outDur = dCfg or (durMs / 1000 / math.max(outSpd, 0.05))
-        return math.clamp(wCfg, 0.03, 1.5), outSpd, math.clamp(outDur, 0.05, 0.65), "config"
+        local wind = math.clamp(wCfg, 0.03, 1.5)
+        local src = "config"
+        -- Segurança (ex.: boxing): se o evento do jogo indicar um hit mais
+        -- cedo que o config, usa o mais cedo e estende a duração do Block
+        -- para cobrir os dois instantes (perfect block + block segurado).
+        if clip and clip > 0 and pre and pre > 0 then
+            local wEvent = math.clamp(clip / pre, 0.03, 1.5)
+            local spread = math.min(math.abs(wind - wEvent), 0.35)
+            if wEvent < wind then
+                wind = wEvent
+                src = "config+event"
+            end
+            outDur = outDur + spread
+        end
+        return wind, outSpd, math.clamp(outDur, 0.05, 0.85), src
     end
     if clip and clip > 0 and pre and pre > 0 then
         -- Coeficientes do CritCinematicFx.Windup: o contato ocorre em clip/pre.
@@ -3531,7 +3545,9 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     end
 
     -- AUTO PARRY do crit (perfect block na hitbox do crit)
-    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= CONFIG.ParryRange then
+    -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
+    local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
+    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
         if not isInFOV(model, CONFIG.ParryFOV) then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
@@ -3597,7 +3613,9 @@ local function onCritAttribute(model)
         end
     end
 
-    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= CONFIG.ParryRange then
+    -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
+    local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
+    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
         if not isInFOV(model, CONFIG.ParryFOV) then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
