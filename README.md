@@ -1387,6 +1387,7 @@ local CONFIG = {
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
+    LokSpeed = 0,              -- 0..20: câmera segue o inimigo mais próximo quando ele está FORA do FOV do Parry (0 = desligado; 20 = máx)
 
     -- ----- FOCO EM UM ALVO (1V1) -----
     FocusLock = true,          -- só dá parry, counter e puxa o R no alvo focado (ignora quem bate por trás/fora)
@@ -2226,7 +2227,7 @@ state.parryLook = (function()
         RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, step)
     end
 
-    return { start = start, stop = stop }
+    return { start = start, stop = stop, isActive = function() return s.active end }
 end)()
 
 -- ===================== FOCO EM UM ALVO (1V1) ========================
@@ -2499,6 +2500,167 @@ state.focusCtl = (function()
         setLock = setLock,
         status = status,
         clear = clear,
+    }
+end)()
+
+-- ===================== LOK SPEED (CÂMERA NO FOV DO PARRY) ============
+-- Quando o inimigo válido mais próximo está FORA do FOV do Auto Parry
+-- (mesma referência do isInFOV: direção horizontal da câmera), gira
+-- suavemente a câmera no eixo Y (mantendo pitch/roll/posição) na direção
+-- dele até ele entrar no FOV. Se já está dentro do FOV, não mexe na câmera.
+-- Slider 0..20 (CONFIG.LokSpeed): 0 = desligado; 20 = velocidade máxima.
+state.lokSpeed = (function()
+    local BIND = "GakuranAutoCombat_LokSpeed"
+    local cache = { at = -1, target = nil, lastStep = nil }
+
+    local function wrap(a)
+        return (a + math.pi) % (2 * math.pi) - math.pi
+    end
+    local function isValidEnemy(m, localChar)
+        if not m or m == localChar or not m:IsA("Model") then
+            return false
+        end
+        if not m.Parent or not m:IsDescendantOf(Workspace) then
+            return false
+        end
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then
+            return false
+        end
+        if m:GetAttribute("Ragdoll") == true or m:GetAttribute("Downed") == true then
+            return false
+        end
+        return m:FindFirstChild("HumanoidRootPart") ~= nil
+    end
+    local function nearestEnemy(char, myPos)
+        local best, bestD = nil, math.huge
+        local function consider(m)
+            if not isValidEnemy(m, char) then
+                return
+            end
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            local d = (hrp.Position - myPos).Magnitude
+            if d < bestD then
+                best, bestD = m, d
+            end
+        end
+        local plist = Players:GetPlayers()
+        for i = 1, #plist do
+            local plr = plist[i]
+            if plr ~= LocalPlayer then
+                consider(plr.Character)
+            end
+        end
+        local ok, kids = pcall(function()
+            return Workspace:GetChildren()
+        end)
+        if ok and type(kids) == "table" then
+            for i = 1, #kids do
+                local c = kids[i]
+                if c:IsA("Model") then
+                    consider(c)
+                elseif c:IsA("Folder") and c.Name ~= "Camera" then
+                    local ok2, subs = pcall(function()
+                        return c:GetChildren()
+                    end)
+                    if ok2 and type(subs) == "table" then
+                        for j = 1, #subs do
+                            if subs[j]:IsA("Model") then
+                                consider(subs[j])
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local function getTarget(char, myPos, now)
+        local t = cache.target
+        if t and not isValidEnemy(t, char) then
+            t = nil
+        end
+        if not t or now >= cache.at then
+            cache.at = now + 0.25
+            local nt = nearestEnemy(char, myPos)
+            if nt then
+                t = nt
+                cache.target = nt
+            elseif not t then
+                cache.target = nil
+            end
+        end
+        return t
+    end
+
+    local function step()
+        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 20)
+        if speed <= 0 then
+            return
+        end
+        if state.parryLook and state.parryLook.isActive and state.parryLook.isActive() then
+            -- O parryLook está travando a câmera para girar o personagem;
+            -- não briga com ele.
+            return
+        end
+        local char = getLocalChar()
+        if not char then
+            return
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local cam = Workspace.CurrentCamera
+        if not hrp or not cam then
+            return
+        end
+        local now = os.clock()
+        local enemy = getTarget(char, hrp.Position, now)
+        if not enemy then
+            cache.target = nil
+            return
+        end
+        -- Mesma checagem do Auto Parry (isInFOV -> getFovFrame usa a
+        -- direção horizontal da câmera). Já dentro do FOV: não interfere.
+        if isInFOV(enemy, CONFIG.ParryFOV) then
+            return
+        end
+        local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+        if not ehrp then
+            return
+        end
+        local camPos = cam.CFrame.Position
+        local to = Vector3.new(ehrp.Position.X - camPos.X, 0, ehrp.Position.Z - camPos.Z)
+        if to.Magnitude < 0.05 then
+            return
+        end
+        local look = cam.CFrame.LookVector
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude < 1e-3 then
+            return
+        end
+        local curYaw = math.atan2(-flat.X, -flat.Z)
+        local toYaw = math.atan2(-to.X, -to.Z)
+        local diff = wrap(toYaw - curYaw)
+        if math.abs(diff) < 0.002 then
+            return
+        end
+        local dt = math.clamp(now - (cache.lastStep or (now - 0.016)), 0.001, 0.05)
+        cache.lastStep = now
+        -- 1..20: 0.35 rad/s (~20°/s) no 1 até 5.5 rad/s (~315°/s) no 20.
+        local rate = 0.35 + (speed / 20) * 5.15
+        local stepA = math.clamp(diff, -rate * dt, rate * dt)
+        cam.CFrame = CFrame.new(camPos) * CFrame.Angles(0, stepA, 0) * (cam.CFrame - camPos)
+    end
+
+    pcall(function()
+        RunService:UnbindFromRenderStep(BIND)
+    end)
+    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, step)
+    return {
+        stop = function()
+            pcall(function()
+                RunService:UnbindFromRenderStep(BIND)
+            end)
+        end,
     }
 end)()
 
@@ -5739,6 +5901,9 @@ addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
 addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.ParryLookSpeed end,
     function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
+addSlider("Lok Speed — câmera segue inimigo fora do FOV (0-20)", 0, 20, 1, 0, "",
+    function() return CONFIG.LokSpeed or 0 end,
+    function(v) CONFIG.LokSpeed = math.clamp(math.floor(v + 0.5), 0, 20) end)
 addSlider("Miss chance do Auto Parry (%)", 0, 100, 1, 0, "%",
     function() return CONFIG.ParryMissChance or 0 end,
     function(v) CONFIG.ParryMissChance = math.clamp(math.floor(v + 0.5), 0, 100) end)
@@ -6341,6 +6506,7 @@ function api.Destroy()
     end
     stopAPBreaker()
     state.parryLook.stop()
+    state.lokSpeed.stop()
     state.rTurn.destroy()
     for _, c in ipairs(conns) do
         pcall(function()
