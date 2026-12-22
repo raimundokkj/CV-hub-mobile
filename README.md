@@ -5828,7 +5828,7 @@ do
         local col = (i - 1) % 3
         local rowIdx = math.floor((i - 1) / 3)
         local btn = new("TextButton", {
-            Position = UDim2.new(0, col * 0.333, 0, 20 + rowIdx * 30),
+            Position = UDim2.new(col * 0.333, 0, 0, 20 + rowIdx * 30),
             Size = UDim2.new(0.325, 0, 0, 26),
             BackgroundColor3 = THEME.panel,
             AutoButtonColor = true,
