@@ -1377,6 +1377,8 @@ local CONFIG = {
 
     LokSpeed = 0,              -- 0..100: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 100 = máx)
     LokSpeedRange = 45,        -- distância máx. (studs) do atacante para o Lok Speed puxar a câmera
+    LokSpeedBlatant = false,   -- Lok Speed Blatante: no hit, se o agressor estiver FORA do FOV do Parry, gira o PERSONAGEM na direção dele
+    LokSpeedBlatantSpeed = 540, -- velocidade máx. do giro do Lok Speed Blatante (graus/s, por frame com dt)
     LokSpeedHumanize = true,   -- suaviza o movimento da câmera (rampa de aceleração/frenagem)
 
     -- ----- TIMING / AJUSTES FINOS -----
@@ -2251,6 +2253,124 @@ state.lokSpeed = (function()
     }
 end)()
 
+-- ===================== LOK SPEED BLATANTE (GIRA O PERSONAGEM) ========
+-- Na hora do hit (quando o Auto Parry prensa o Block), se o agressor
+-- estiver FORA do FOV do Auto Parry, gira o PERSONAGEM (HRP) na direção
+-- dele com velocidade máxima configurável (CONFIG.LokSpeedBlatantSpeed em
+-- graus/s, aplicada por frame com dt, nunca instantânea). Não mexe na câmera.
+state.blatantTurn = (function()
+    local BIND = "GakuranAutoCombat_LokBlatant"
+    local active = nil
+
+    local function wrap(a)
+        return (a + math.pi) % (2 * math.pi) - math.pi
+    end
+    local function stop()
+        local s = active
+        if not s then
+            return
+        end
+        active = nil
+        pcall(function()
+            RunService:UnbindFromRenderStep(BIND)
+        end)
+        if s.hum and s.hum.Parent and s.prevAutoRotate ~= nil then
+            pcall(function()
+                if s.hum.AutoRotate == false then
+                    s.hum.AutoRotate = s.prevAutoRotate
+                end
+            end)
+        end
+    end
+
+    local function start(attacker)
+        if CONFIG.LokSpeedBlatant ~= true then
+            return
+        end
+        local speed = math.clamp(tonumber(CONFIG.LokSpeedBlatantSpeed) or 540, 0, 2880)
+        if speed <= 0 or not attacker then
+            return
+        end
+        local char = getLocalChar()
+        if not char or char == attacker then
+            return
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then
+            return
+        end
+        -- Só vira se o agressor estiver FORA do FOV do Auto Parry.
+        if isInFOV(attacker, CONFIG.ParryFOV) then
+            return
+        end
+        stop()
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local s = {
+            char = char,
+            hum = hum,
+            target = attacker,
+            untilAt = os.clock() + 0.7,
+            yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z),
+            prevAutoRotate = nil,
+        }
+        if hum then
+            s.prevAutoRotate = hum.AutoRotate
+            pcall(function()
+                hum.AutoRotate = false
+            end)
+        end
+        active = s
+        local function step(dt)
+            local cur = active
+            if not cur then
+                return
+            end
+            local c = getLocalChar()
+            local hrp2 = c and c:FindFirstChild("HumanoidRootPart")
+            local t = cur.target
+            local thum = t and t:FindFirstChildOfClass("Humanoid")
+            if not hrp2 or c ~= cur.char or not t or not t.Parent or not thum
+                or thum.Health <= 0 or os.clock() >= cur.untilAt then
+                stop()
+                return
+            end
+            local thrp = t:FindFirstChild("HumanoidRootPart")
+            if not thrp then
+                stop()
+                return
+            end
+            local to = Vector3.new(thrp.Position.X - hrp2.Position.X, 0, thrp.Position.Z - hrp2.Position.Z)
+            if to.Magnitude < 1e-3 then
+                stop()
+                return
+            end
+            local targetYaw = math.atan2(-to.X, -to.Z)
+            local diff = wrap(targetYaw - cur.yaw)
+            if math.abs(diff) < 0.015 then
+                stop()
+                return
+            end
+            local maxStep = math.rad(speed) * math.clamp(dt or 0.016, 0.001, 0.05)
+            cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
+            hrp2.CFrame = CFrame.new(hrp2.Position) * CFrame.Angles(0, cur.yaw, 0)
+            pcall(function()
+                hrp2.AssemblyAngularVelocity = Vector3.zero
+            end)
+            if cur.hum and cur.hum.AutoRotate == true then
+                pcall(function()
+                    cur.hum.AutoRotate = false
+                end)
+            end
+        end
+        pcall(function()
+            RunService:UnbindFromRenderStep(BIND)
+        end)
+        RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, step)
+    end
+
+    return { start = start, stop = stop }
+end)()
+
 -- ========================= BLOCK (PARRY) ===========================
 local function releaseBlock(reason)
     if not state.heldBlock then
@@ -2283,6 +2403,9 @@ local function pressBlock(kind, releaseAt, attacker)
         return false
     end
 
+    if attacker and state.blatantTurn then
+        pcall(state.blatantTurn.start, attacker)
+    end
     local ok, err = pcall(Block.Block)
     if not ok then
         log("[Gakuran AC] Block.Block erro:", err)
@@ -3208,7 +3331,7 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     -- FOV do Auto Parry: M1 fora do campo de visão não ativa o parry
     -- (com Lok Speed ativo, agenda mesmo assim e revalida o FOV no press).
     if not isInFOV(charModel, CONFIG.ParryFOV) then
-        if (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
+        if (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
             if CONFIG.Debug then
                 log(string.format("M1 de %s ignorado: fora do FOV (%d graus)", charModel.Name, math.floor(CONFIG.ParryFOV + 0.5)))
             end
@@ -3274,7 +3397,7 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
     local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
     if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
+        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
                     model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
@@ -3345,7 +3468,7 @@ local function onCritAttribute(model)
     -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
     local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
     if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
+        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
                     model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
@@ -3679,7 +3802,7 @@ local function onHeartbeat()
                     else
                         -- FOV do Auto Parry: se o agressor saiu do campo de visão, não prende o block
                         local hitFOV = (type(cur.fov) == "number") and cur.fov or CONFIG.ParryFOV
-                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) then
+                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) and CONFIG.LokSpeedBlatant ~= true then
                             inRange = false
                             cancelReason = string.format("fora do FOV (%d graus)", math.floor(hitFOV + 0.5))
                         end
@@ -3689,7 +3812,7 @@ local function onHeartbeat()
                     -- puxada durante o windup pra colocar o atacante no FOV).
                     if (tonumber(CONFIG.LokSpeed) or 0) > 0 then
                         local hitFOV = (type(cur.fov) == "number") and cur.fov or CONFIG.ParryFOV
-                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) then
+                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) and CONFIG.LokSpeedBlatant ~= true then
                             inRange = false
                             cancelReason = string.format("fora do FOV (%d graus)", math.floor(hitFOV + 0.5))
                         end
@@ -5482,6 +5605,17 @@ addToggle("Humanizar Lok Speed (câmera mais suave)", function()
 end, function(v)
     CONFIG.LokSpeedHumanize = v and true or false
 end)
+addToggle("Lok Speed Blatante (vira o personagem no hit fora do FOV)", function()
+    return CONFIG.LokSpeedBlatant == true
+end, function(v)
+    CONFIG.LokSpeedBlatant = v and true or false
+    if not CONFIG.LokSpeedBlatant and state.blatantTurn then
+        pcall(state.blatantTurn.stop)
+    end
+end)
+addSlider("Velocidade do Lok Speed Blatante (graus/s)", 60, 1440, 10, 0, " °/s",
+    function() return CONFIG.LokSpeedBlatantSpeed or 540 end,
+    function(v) CONFIG.LokSpeedBlatantSpeed = math.clamp(math.floor(v + 0.5), 60, 1440) end)
 addSlider("Miss chance do Auto Parry (%)", 0, 100, 1, 0, "%",
     function() return CONFIG.ParryMissChance or 0 end,
     function(v) CONFIG.ParryMissChance = math.clamp(math.floor(v + 0.5), 0, 100) end)
@@ -6064,6 +6198,7 @@ function api.Destroy()
     end
     stopAPBreaker()
     state.lokSpeed.stop()
+    if state.blatantTurn then pcall(state.blatantTurn.stop) end
     state.rTurn.destroy()
     for _, c in ipairs(conns) do
         pcall(function()
