@@ -3274,7 +3274,7 @@ state.rTurn = (function()
         active = nil
         if conn then
             pcall(function()
-                conn:Disconnect()
+                RunService:UnbindFromRenderStep("GakuranAutoCombat_RTurn")
             end)
             conn = nil
         end
@@ -3303,12 +3303,15 @@ state.rTurn = (function()
             returning = false,
             velScale = 1,
             phaseStart = os.clock(),
+            enemy = nearestEnemy(char, hrp.Position),
         }
         hum.AutoRotate = false
         active = s
         statusText = string.format("Virada R: girando %.0f° pro lado e voltando %.2fs antes do hit",
             tonumber(SIDE_ANGLE) or 75, tonumber(RETURN_EARLY) or 0.15)
-        conn = RunService.RenderStepped:Connect(function(dt)
+        -- RenderStep na prioridade Last: roda DEPOIS do personagem/câmera do
+        -- jogo, então a rotação não briga com o facing/anim do M2 (sem tremer).
+        local stepFn = (function(dt)
             local cur = active
             if not cur then
                 return
@@ -3320,7 +3323,15 @@ state.rTurn = (function()
                 return
             end
             local myPos = hrp2.Position
-            local enemy = nearestEnemy(c, myPos)
+            -- Mantém o inimigo travado no do aperto do R (evita trocar de
+            -- alvo e tremer quando dois estão quase na mesma distância);
+            -- só reescolhe se ele morrer/sumir.
+            local enemy = cur.enemy
+            local ehum = enemy and enemy:FindFirstChildOfClass("Humanoid")
+            if not enemy or not ehum or ehum.Health <= 0 or not enemy.Parent then
+                enemy = nearestEnemy(c, myPos)
+                cur.enemy = enemy
+            end
             local ehrp = enemy and enemy:FindFirstChild("HumanoidRootPart")
             if not ehrp then
                 finish()
@@ -3374,6 +3385,11 @@ state.rTurn = (function()
                 finish()
             end
         end)
+        conn = true
+        pcall(function()
+            RunService:UnbindFromRenderStep("GakuranAutoCombat_RTurn")
+        end)
+        RunService:BindToRenderStep("GakuranAutoCombat_RTurn", Enum.RenderPriority.Last.Value, stepFn)
     end
 
     local bindConn = UserInputService.InputBegan:Connect(function(input, processed)
