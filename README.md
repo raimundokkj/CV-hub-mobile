@@ -153,8 +153,8 @@ local function cvhubSetupMobile(deps)
 
     local bar = new("Frame", {
         Name = "MobileQuickBar",
-        Position = UDim2.new(1, -310, 0, 52),
-        Size = UDim2.new(0, 302, 0, 50),
+        Position = UDim2.new(1, -364, 0, 52),
+        Size = UDim2.new(0, 356, 0, 50),
         BackgroundColor3 = theme.bg,
         BackgroundTransparency = 0.10,
         BorderSizePixel = 0,
@@ -207,6 +207,7 @@ local function cvhubSetupMobile(deps)
     local btnCounter = makeBtn("counter", "COUNTER", 132)
     local btnAPB     = makeBtn("apb",     "APB",     187)
     local btnDsync   = makeBtn("dsync",   "DSYNC",   242)
+    local btnRTurn   = makeBtn("rturn",   "VIRADA",  297)
 
     local function setStyle(btn, on)
         if not btn then return end
@@ -222,6 +223,7 @@ local function cvhubSetupMobile(deps)
         setStyle(btnCounter, config.AutoCounter)
         setStyle(btnAPB, config.APBreaker)
         setStyle(btnDsync, config.DSync)
+        setStyle(btnRTurn, config.RTurnEnabled ~= false)
     end
     mobile.refresh = refresh
 
@@ -242,6 +244,13 @@ local function cvhubSetupMobile(deps)
     btnDsync.MouseButton1Click:Connect(function()
         deps.setDsync(not config.DSync)
         log(("[Gakuran AC] Dsync: %s"):format(config.DSync and "ON" or "OFF"))
+        refresh()
+    end)
+    btnRTurn.MouseButton1Click:Connect(function()
+        if deps.setRTurn then
+            deps.setRTurn(not (config.RTurnEnabled ~= false))
+        end
+        log(("[Gakuran AC] Virada do R: %s"):format((config.RTurnEnabled ~= false) and "ON" or "OFF"))
         refresh()
     end)
 
@@ -6089,6 +6098,7 @@ if UserInputService.TouchEnabled == true then
         setAutoCounter = setAutoCounter,
         setAPBreaker = setAPBreaker,
         setDsync = setDsync,
+        setRTurn = state.setRTurn,
     })
 end
 -- ------------------------- Refresh & estatísticas ------------------
