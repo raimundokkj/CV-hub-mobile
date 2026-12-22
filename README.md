@@ -1387,7 +1387,8 @@ local CONFIG = {
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
-    LokSpeed = 0,              -- 0..20: câmera segue o inimigo mais próximo quando ele está FORA do FOV do Parry (0 = desligado; 20 = máx)
+    LokSpeed = 0,              -- 0..20: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 20 = máx)
+    LokSpeedHumanize = true,   -- suaviza o movimento da câmera (rampa de aceleração/frenagem)
 
     -- ----- FOCO EM UM ALVO (1V1) -----
     FocusLock = true,          -- só dá parry, counter e puxa o R no alvo focado (ignora quem bate por trás/fora)
@@ -2504,14 +2505,17 @@ state.focusCtl = (function()
 end)()
 
 -- ===================== LOK SPEED (CÂMERA NO FOV DO PARRY) ============
--- Quando o inimigo válido mais próximo está FORA do FOV do Auto Parry
--- (mesma referência do isInFOV: direção horizontal da câmera), gira
--- suavemente a câmera no eixo Y (mantendo pitch/roll/posição) na direção
--- dele até ele entrar no FOV. Se já está dentro do FOV, não mexe na câmera.
+-- Só puxa a câmera quando um inimigo está PRESTES A BATER (telegrafo de
+-- M1Windup / StyleCritWindup / fallback do crit) e ele está FORA do FOV do
+-- Auto Parry (mesma referência do isInFOV: direção horizontal da câmera).
+-- Puxa suave no eixo Y (mantém pitch/roll/posição) até ele entrar no FOV;
+-- dentro do FOV não interfere. Prioriza o atacante válido mais próximo.
 -- Slider 0..20 (CONFIG.LokSpeed): 0 = desligado; 20 = velocidade máxima.
+-- Humanize (CONFIG.LokSpeedHumanize): rampa de aceleração/frenagem suave.
 state.lokSpeed = (function()
     local BIND = "GakuranAutoCombat_LokSpeed"
-    local cache = { at = -1, target = nil, lastStep = nil }
+    local attacks = {}
+    local cur = { target = nil, vel = 0, lastStep = nil, speedVar = 1 }
 
     local function wrap(a)
         return (a + math.pi) % (2 * math.pi) - math.pi
@@ -2532,75 +2536,60 @@ state.lokSpeed = (function()
         end
         return m:FindFirstChild("HumanoidRootPart") ~= nil
     end
-    local function nearestEnemy(char, myPos)
+
+    -- Chamado nos telegrafos de golpe: o inimigo "vai bater".
+    local function onAttack(model)
+        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 20)
+        if speed <= 0 or not model then
+            return
+        end
+        local lc = getLocalChar()
+        if not isValidEnemy(model, lc) then
+            return
+        end
+        local hrp = lc and lc:FindFirstChild("HumanoidRootPart")
+        local ehrp = model:FindFirstChild("HumanoidRootPart")
+        if not hrp or not ehrp then
+            return
+        end
+        -- Só se o atacante estiver perto o bastante pra ameaçar (evita puxar
+        -- a câmera pra luta de outros jogadores longe).
+        local maxDist = math.max((tonumber(CONFIG.ParryRange) or 26) + 20, 45)
+        if (ehrp.Position - hrp.Position).Magnitude > maxDist then
+            return
+        end
+        local now = os.clock()
+        attacks[model] = now + 1.0
+        cur.speedVar = 0.9 + math.random() * 0.2
+    end
+
+    local function pickTarget(char, myPos, now)
         local best, bestD = nil, math.huge
-        local function consider(m)
-            if not isValidEnemy(m, char) then
-                return
-            end
-            local hrp = m:FindFirstChild("HumanoidRootPart")
-            local d = (hrp.Position - myPos).Magnitude
-            if d < bestD then
-                best, bestD = m, d
-            end
-        end
-        local plist = Players:GetPlayers()
-        for i = 1, #plist do
-            local plr = plist[i]
-            if plr ~= LocalPlayer then
-                consider(plr.Character)
-            end
-        end
-        local ok, kids = pcall(function()
-            return Workspace:GetChildren()
-        end)
-        if ok and type(kids) == "table" then
-            for i = 1, #kids do
-                local c = kids[i]
-                if c:IsA("Model") then
-                    consider(c)
-                elseif c:IsA("Folder") and c.Name ~= "Camera" then
-                    local ok2, subs = pcall(function()
-                        return c:GetChildren()
-                    end)
-                    if ok2 and type(subs) == "table" then
-                        for j = 1, #subs do
-                            if subs[j]:IsA("Model") then
-                                consider(subs[j])
-                            end
-                        end
-                    end
+        for m, exp in pairs(attacks) do
+            if exp < now or not isValidEnemy(m, char) then
+                attacks[m] = nil
+            else
+                local hrp = m:FindFirstChild("HumanoidRootPart")
+                local d = (hrp.Position - myPos).Magnitude
+                if d < bestD then
+                    best, bestD = m, d
                 end
             end
         end
         return best
     end
-    local function getTarget(char, myPos, now)
-        local t = cache.target
-        if t and not isValidEnemy(t, char) then
-            t = nil
-        end
-        if not t or now >= cache.at then
-            cache.at = now + 0.25
-            local nt = nearestEnemy(char, myPos)
-            if nt then
-                t = nt
-                cache.target = nt
-            elseif not t then
-                cache.target = nil
-            end
-        end
-        return t
-    end
 
     local function step()
         local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 20)
         if speed <= 0 then
+            if next(attacks) ~= nil then
+                attacks = {}
+            end
+            cur.vel = 0
+            cur.target = nil
             return
         end
         if state.parryLook and state.parryLook.isActive and state.parryLook.isActive() then
-            -- O parryLook está travando a câmera para girar o personagem;
-            -- não briga com ele.
             return
         end
         local char = getLocalChar()
@@ -2613,14 +2602,17 @@ state.lokSpeed = (function()
             return
         end
         local now = os.clock()
-        local enemy = getTarget(char, hrp.Position, now)
+        local enemy = pickTarget(char, hrp.Position, now)
+        cur.target = enemy
         if not enemy then
-            cache.target = nil
+            cur.vel = 0
             return
         end
-        -- Mesma checagem do Auto Parry (isInFOV -> getFovFrame usa a
-        -- direção horizontal da câmera). Já dentro do FOV: não interfere.
+        -- Mesma checagem do Auto Parry (isInFOV -> getFovFrame usa a direção
+        -- horizontal da câmera). Já dentro do FOV: não interfere.
         if isInFOV(enemy, CONFIG.ParryFOV) then
+            attacks[enemy] = nil
+            cur.vel = 0
             return
         end
         local ehrp = enemy:FindFirstChild("HumanoidRootPart")
@@ -2641,13 +2633,26 @@ state.lokSpeed = (function()
         local toYaw = math.atan2(-to.X, -to.Z)
         local diff = wrap(toYaw - curYaw)
         if math.abs(diff) < 0.002 then
+            cur.vel = 0
             return
         end
-        local dt = math.clamp(now - (cache.lastStep or (now - 0.016)), 0.001, 0.05)
-        cache.lastStep = now
+        local dt = math.clamp(now - (cur.lastStep or (now - 0.016)), 0.001, 0.05)
+        cur.lastStep = now
         -- 1..20: 0.35 rad/s (~20°/s) no 1 até 5.5 rad/s (~315°/s) no 20.
-        local rate = 0.35 + (speed / 20) * 5.15
-        local stepA = math.clamp(diff, -rate * dt, rate * dt)
+        local rate = (0.35 + (speed / 20) * 5.15) * cur.speedVar
+        local maxStep
+        if CONFIG.LokSpeedHumanize ~= false then
+            -- Humanize: acelera suave (rampa tau), freia ao chegar perto do
+            -- FOV e varia levemente a velocidade por telegrafo.
+            local targetVel = rate * math.clamp(math.abs(diff) / 0.35, 0.25, 1)
+            local tau = 0.10
+            cur.vel = cur.vel + (targetVel - cur.vel) * math.clamp(dt / tau, 0, 1)
+            maxStep = cur.vel * dt
+        else
+            cur.vel = 0
+            maxStep = rate * dt
+        end
+        local stepA = math.clamp(diff, -maxStep, maxStep)
         cam.CFrame = CFrame.new(camPos) * CFrame.Angles(0, stepA, 0) * (cam.CFrame - camPos)
     end
 
@@ -2656,6 +2661,7 @@ state.lokSpeed = (function()
     end)
     RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, step)
     return {
+        onAttack = onAttack,
         stop = function()
             pcall(function()
                 RunService:UnbindFromRenderStep(BIND)
@@ -3635,12 +3641,19 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     if not dist or dist > CONFIG.ParryRange then
         return
     end
+    -- Lok Speed: o cara vai bater; se estiver fora do FOV do Parry, puxa a câmera.
+    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
+        pcall(state.lokSpeed.onAttack, charModel)
+    end
     -- FOV do Auto Parry: M1 fora do campo de visão não ativa o parry
+    -- (com Lok Speed ativo, agenda mesmo assim e revalida o FOV no press).
     if not isInFOV(charModel, CONFIG.ParryFOV) then
-        if CONFIG.Debug then
-            log(string.format("M1 de %s ignorado: fora do FOV (%d graus)", charModel.Name, math.floor(CONFIG.ParryFOV + 0.5)))
+        if (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
+            if CONFIG.Debug then
+                log(string.format("M1 de %s ignorado: fora do FOV (%d graus)", charModel.Name, math.floor(CONFIG.ParryFOV + 0.5)))
+            end
+            return
         end
-        return
     end
 
     local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
@@ -3684,6 +3697,10 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
         end
     end
 
+    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
+        pcall(state.lokSpeed.onAttack, model)
+    end
+
     state.lastCritBroadcast[model] = os.clock()
     cvhubDiag(state, CONFIG.Debug, string.format(
         "EVT StyleCritWindup name=%s pre=%s post=%s clip=%s dist=%.2f autoParry=%s parryCrit=%s",
@@ -3705,7 +3722,7 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
     -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
     local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
     if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) then
+        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
                     model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
@@ -3756,6 +3773,9 @@ local function onCritAttribute(model)
     if lastB and (os.clock() - lastB) < 0.35 then
         return -- o StyleCritWindup já tratou esse crit
     end
+    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
+        pcall(state.lokSpeed.onAttack, model)
+    end
     cvhubDiag(state, CONFIG.Debug, string.format(
         "EVT M2Cooldown model=%s dist=%.2f autoParry=%s parryCrit=%s lastB=%s",
         model.Name, dist, tostring(CONFIG.AutoParry), tostring(CONFIG.ParryCrit), tostring(lastB)
@@ -3773,7 +3793,7 @@ local function onCritAttribute(model)
     -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
     local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 40)
     if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) then
+        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 then
             if CONFIG.Debug then
                 log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
                     model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
@@ -4106,6 +4126,16 @@ local function onHeartbeat()
                         cancelReason = string.format("fora do alcance (%.1f > %.1f)", dist, CONFIG.ParryRange)
                     else
                         -- FOV do Auto Parry: se o agressor saiu do campo de visão, não prende o block
+                        local hitFOV = (type(cur.fov) == "number") and cur.fov or CONFIG.ParryFOV
+                        if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) then
+                            inRange = false
+                            cancelReason = string.format("fora do FOV (%d graus)", math.floor(hitFOV + 0.5))
+                        end
+                    end
+                else
+                    -- Crit com Lok Speed: revalida o FOV no press (a câmera foi
+                    -- puxada durante o windup pra colocar o atacante no FOV).
+                    if (tonumber(CONFIG.LokSpeed) or 0) > 0 then
                         local hitFOV = (type(cur.fov) == "number") and cur.fov or CONFIG.ParryFOV
                         if hitFOV < 359.5 and not isInFOV(cur.src, hitFOV) then
                             inRange = false
@@ -5901,9 +5931,14 @@ addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
 addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.ParryLookSpeed end,
     function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
-addSlider("Lok Speed — câmera segue inimigo fora do FOV (0-20)", 0, 20, 1, 0, "",
+addSlider("Lok Speed — puxa a câmera no ataque fora do FOV (0-20)", 0, 20, 1, 0, "",
     function() return CONFIG.LokSpeed or 0 end,
     function(v) CONFIG.LokSpeed = math.clamp(math.floor(v + 0.5), 0, 20) end)
+addToggle("Humanizar Lok Speed (câmera mais suave)", function()
+    return CONFIG.LokSpeedHumanize ~= false
+end, function(v)
+    CONFIG.LokSpeedHumanize = v and true or false
+end)
 addSlider("Miss chance do Auto Parry (%)", 0, 100, 1, 0, "%",
     function() return CONFIG.ParryMissChance or 0 end,
     function(v) CONFIG.ParryMissChance = math.clamp(math.floor(v + 0.5), 0, 100) end)
