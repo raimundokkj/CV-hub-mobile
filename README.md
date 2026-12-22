@@ -13,10 +13,6 @@
                     não confirmar, chama o próprio M2.OnM2Activated() do
                     jogo (com a identidade do thread ajustada para 2).
                     O delay é configurado em MILISSEGUNDOS (CounterDelayMs).
-   * GIRO DE CÂMERA (opcional) -> no instante em que o Auto Counter aperta
-                     o R, gira a câmera até o ângulo configurado (30° a
-                     360°) e volta, com velocidade de ida e de volta
-                     ajustáveis (aba COUNTER > Câmera no Counter).
    * VIRADA DO R (tuneis no topo do arquivo): ao apertar R, desliga o
                      Humanoid.AutoRotate e gira o HumanoidRootPart no eixo Y
                      com velocidade máxima TURN_SPEED (graus/s, por frame com
@@ -1334,16 +1330,8 @@ local CONFIG = {
     CounterMaxAttempts = 3,    -- tentativas se o M2 não confirmar (ex.: lockout curto após soltar o block)
     CounterRetryDelayMs = 50,  -- espera (ms) entre tentativas
 
-    -- ----- CÂMERA NO COUNTER (giro ao usar o R) -----
-    CounterCamSpin = false,        -- gira a câmera no instante em que o Auto Counter aperta o R
-    CounterCamSpinDegrees = 180,   -- ângulo do giro (30 a 360 graus)
-    CounterCamSpinOutSpeed = 360,  -- velocidade máxima da ida (graus por segundo)
-    CounterCamSpinBackSpeed = 360, -- velocidade máxima da volta (graus por segundo)
-    CounterCamSpinLeft = false,    -- true = gira para a esquerda; false = gira para a direita
-    CounterCamReturnLeadMs = 0,    -- ms antes do hit para a câmera já estar de volta ao ponto original
-
     -- ----- LOOK SPEED DO AUTO PARRY -----
-    ParryLookSpeed = 50,       -- 0..100: puxa a mira (câmera) para o agressor na hora do parry (0 = não puxa)
+    ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
 
     -- ----- FOCO EM UM ALVO (1V1) -----
     FocusLock = true,          -- só dá parry, counter e puxa o R no alvo focado (ignora quem bate por trás/fora)
@@ -2931,246 +2919,6 @@ task.spawn(function()
     end
 end)
 
--- ===================== GIRO DE CÂMERA NO COUNTER ====================
--- Gira a câmera durante o R (M2) e devolve para o ponto original antes do
--- hit. O giro é sempre 0 -> ângulo -> 0 (uma vez só), calculado por tempo
--- em cima de uma pose base fixa; nunca acumula rotação.
-local COUNTER_CAM_BIND = "GakuranAutoCombat_CounterCamSpin"
-local counterCamSpin = {
-    active = false,
-    captured = false,
-    total = 0,
-    dir = -1,
-    outFrac = 0.5,
-    natOut = 0,
-    natBack = 0,
-    natural = 0,
-    startAt = 0,
-    endAt = 0,
-    useHead = false,
-    pivotOffset = nil,
-    basePivot = nil,
-    baseCFrame = nil,
-}
-
-local function counterSpinCamera()
-    local cam = Workspace.CurrentCamera
-    if not cam then
-        return nil
-    end
-    return cam
-end
-
-local function counterSpinHeadPos()
-    local char = getLocalChar()
-    if not char then
-        return nil
-    end
-    local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-    if head then
-        return head.Position
-    end
-    return nil
-end
-
-local function counterCamCaptureBase(cam)
-    local s = counterCamSpin
-    s.baseCFrame = cam.CFrame
-    local headPos = counterSpinHeadPos()
-    if headPos then
-        s.useHead = true
-        s.basePivot = headPos
-        s.pivotOffset = cam.CFrame - headPos
-    else
-        s.useHead = false
-        s.basePivot = cam.CFrame.Position
-        s.pivotOffset = cam.CFrame - cam.CFrame.Position
-    end
-end
-
-local function applyCounterCamOffset(offsetDeg)
-    local s = counterCamSpin
-    local cam = counterSpinCamera()
-    if not cam or not s.pivotOffset or not s.baseCFrame then
-        return
-    end
-    if offsetDeg <= 0.0001 then
-        -- Ponto exato de antes do giro (sem depender de arredondamento).
-        cam.CFrame = s.baseCFrame
-        return
-    end
-    local pivot = s.basePivot
-    if s.useHead then
-        local hp = counterSpinHeadPos()
-        if hp then
-            pivot = hp
-        end
-    end
-    if not pivot then
-        return
-    end
-    local yaw = math.rad(s.dir * offsetDeg)
-    cam.CFrame = CFrame.new(pivot) * CFrame.Angles(0, yaw, 0) * s.pivotOffset
-end
-
-local function counterSpinOffsetAt(t)
-    local s = counterCamSpin
-    local dur = s.endAt - s.startAt
-    if dur <= 0 or s.total <= 0 then
-        return 0
-    end
-    local p = (t - s.startAt) / dur
-    if p <= 0 or p >= 1 then
-        return 0
-    end
-    local fo = math.clamp(s.outFrac, 0.05, 0.95)
-    if p <= fo then
-        return s.total * (p / fo)
-    end
-    return s.total * (1 - (p - fo) / (1 - fo))
-end
-
-local function stopCounterCamSpin(restore)
-    local s = counterCamSpin
-    if not s.active then
-        return
-    end
-    s.active = false
-    if restore ~= false and s.captured then
-        pcall(applyCounterCamOffset, 0)
-    end
-    s.captured = false
-    s.baseCFrame = nil
-    pcall(function()
-        RunService:UnbindFromRenderStep(COUNTER_CAM_BIND)
-    end)
-end
-
-local function counterCamRenderStep()
-    local s = counterCamSpin
-    if not s.active then
-        return
-    end
-    local cam = counterSpinCamera()
-    if not cam then
-        stopCounterCamSpin(false)
-        return
-    end
-    local now = os.clock()
-    if now < s.startAt then
-        return
-    end
-    if not s.captured then
-        counterCamCaptureBase(cam)
-        s.captured = true
-    end
-    local offset = counterSpinOffsetAt(now)
-    applyCounterCamOffset(offset)
-    if now >= s.endAt then
-        applyCounterCamOffset(0)
-        stopCounterCamSpin(false)
-    end
-end
-
-local function startCounterCamSpin(hitAtClock)
-    if not CONFIG.CounterCamSpin then
-        return
-    end
-    local s = counterCamSpin
-    local now = os.clock()
-    local cam = counterSpinCamera()
-    if not cam then
-        return
-    end
-
-    local total = math.clamp(tonumber(CONFIG.CounterCamSpinDegrees) or 180, 30, 360)
-    local outSpeed = math.max(1, tonumber(CONFIG.CounterCamSpinOutSpeed) or 360)
-    local backSpeed = math.max(1, tonumber(CONFIG.CounterCamSpinBackSpeed) or 360)
-    local lead = math.max(0, (tonumber(CONFIG.CounterCamReturnLeadMs) or 0) / 1000)
-    local deadline = (tonumber(hitAtClock) or (now + 0.4)) - lead
-    local available = deadline - now
-    if available < 0.08 then
-        if s.active then
-            stopCounterCamSpin(true)
-        end
-        return
-    end
-
-    if s.active then
-        if now < s.startAt then
-            -- Ainda não começou: só reagenda para terminar no novo prazo.
-            if s.natural <= available then
-                s.startAt = deadline - s.natural
-                if s.startAt < now then
-                    s.startAt = now
-                end
-            else
-                s.startAt = now
-            end
-            s.endAt = deadline
-            return
-        elseif now < s.endAt then
-            -- Em andamento: mantém o offset atual e muda o prazo final.
-            local oldDur = s.endAt - s.startAt
-            local oldP = (oldDur > 0) and ((now - s.startAt) / oldDur) or 1
-            local cur = counterSpinOffsetAt(now)
-            local fo = math.clamp(s.outFrac, 0.05, 0.95)
-            local frac = math.clamp(cur / math.max(s.total, 0.001), 0, 1)
-            local newP
-            if oldP <= fo then
-                newP = frac * fo
-            else
-                newP = fo + (1 - frac) * (1 - fo)
-            end
-            newP = math.clamp(newP, 0, 0.999)
-            local newStart = (now - newP * deadline) / (1 - newP)
-            if newStart > now then
-                newStart = now
-            end
-            s.startAt = newStart
-            s.endAt = deadline
-            return
-        end
-        -- Já terminou: libera para começar um novo giro (novo R).
-        if s.captured then
-            pcall(applyCounterCamOffset, 0)
-        end
-        s.active = false
-        s.captured = false
-        s.baseCFrame = nil
-        pcall(function()
-            RunService:UnbindFromRenderStep(COUNTER_CAM_BIND)
-        end)
-    end
-
-    -- Limita o ângulo para nunca passar das velocidades configuradas: se o
-    -- tempo até o hit for curto, o giro fica menor em vez de ficar acelerado.
-    local perDegree = (1 / outSpeed) + (1 / backSpeed)
-    local effTotal = math.min(total, available / perDegree)
-    if effTotal < 6 then
-        return
-    end
-
-    s.total = effTotal
-    s.dir = CONFIG.CounterCamSpinLeft and 1 or -1
-    s.natOut = effTotal / outSpeed
-    s.natBack = effTotal / backSpeed
-    s.natural = s.natOut + s.natBack
-    s.outFrac = s.natOut / s.natural
-    s.captured = false
-    s.baseCFrame = nil
-    s.startAt = deadline - s.natural
-    if s.startAt < now then
-        s.startAt = now
-    end
-    s.endAt = deadline
-    if s.endAt <= s.startAt + 0.02 then
-        s.endAt = s.startAt + 0.02
-    end
-    s.active = true
-    RunService:BindToRenderStep(COUNTER_CAM_BIND, Enum.RenderPriority.Camera.Value + 1, counterCamRenderStep)
-end
-
 local function estimateCounterHitAt(char, pressAt)
     local wind = nil
     local ok, w = pcall(
@@ -3355,21 +3103,13 @@ local function tryFireCounter()
     state.counterSrc = src
     state.counterBaseBusy = char:GetAttribute("CritBusyUntil")
     local pressAt = os.clock()
-    local counterHitAt = nil
-    if CONFIG.CounterCamSpin then
-        counterHitAt = estimateCounterHitAt(char, pressAt)
-    end
     local how = fireCounterInput()
     if not how then
-        stopCounterCamSpin()
         log("Counter falhou: não conseguiu enviar a tecla nem chamar o módulo M2")
         state.pendingCounterSrc = nil
         state.pendingCounterFOV = nil
         state.counterAttempts = 0
         return
-    end
-    if CONFIG.CounterCamSpin then
-        startCounterCamSpin(counterHitAt)
     end
     state.counterVerifyAt = os.clock() + 0.07
     log(string.format("AUTO COUNTER tentativa %d via %s", state.counterAttempts, how))
@@ -4468,7 +4208,6 @@ local function setAutoCounter(v)
     v = v and true or false
     CONFIG.AutoCounter = v
     if not v then
-        stopCounterCamSpin()
         state.pendingCounterAt = nil
         state.pendingCounterSrc = nil
         state.pendingCounterFOV = nil
@@ -4488,7 +4227,6 @@ local function setAutoAll(v)
     CONFIG.AutoParry = v
     CONFIG.AutoCounter = v
     if not v then
-        stopCounterCamSpin()
         state.hits = {}
         state.pendingCounterAt = nil
         state.pendingCounterSrc = nil
@@ -5880,31 +5618,6 @@ addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
     function() return CONFIG.CounterMinIntervalMs end,
     function(v) CONFIG.CounterMinIntervalMs = math.floor(v + 0.5) end)
 
-addSection("CÂMERA NO COUNTER (R)")
-addToggle("Girar câmera ao usar o R", function()
-    return CONFIG.CounterCamSpin
-end, function(v)
-    CONFIG.CounterCamSpin = v
-    if not v then
-        stopCounterCamSpin()
-    end
-end)
-addSlider("Graus do giro", 30, 360, 5, 0, "°",
-    function() return CONFIG.CounterCamSpinDegrees end,
-    function(v) CONFIG.CounterCamSpinDegrees = math.clamp(math.floor(v + 0.5), 30, 360) end)
-addSlider("Velocidade de ida (graus/s)", 60, 3600, 30, 0, " °/s",
-    function() return CONFIG.CounterCamSpinOutSpeed end,
-    function(v) CONFIG.CounterCamSpinOutSpeed = math.floor(v + 0.5) end)
-addSlider("Velocidade de volta (graus/s)", 60, 3600, 30, 0, " °/s",
-    function() return CONFIG.CounterCamSpinBackSpeed end,
-    function(v) CONFIG.CounterCamSpinBackSpeed = math.floor(v + 0.5) end)
-addToggle("Girar para a esquerda", function()
-    return CONFIG.CounterCamSpinLeft
-end, function(v)
-    CONFIG.CounterCamSpinLeft = v
-end)
-addInfo("O giro acontece no instante em que o Auto Counter aperta o R: a câmera vai até o ângulo configurado (30° a 360°) e volta uma única vez, terminando no ponto exato de antes do R quando o golpe acerta. As velocidades são o máximo permitido: se o tempo até o hit for curto, o ângulo diminui em vez de acelerar.", 48)
-
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
@@ -6328,7 +6041,6 @@ function api.Destroy()
         cfgSaveNow(true)
     end
     stopAPBreaker()
-    stopCounterCamSpin()
     state.parryLook.stop()
     state.rTurn.destroy()
     for _, c in ipairs(conns) do
