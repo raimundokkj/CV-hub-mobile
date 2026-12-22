@@ -78,11 +78,11 @@
 -- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
 -- AutoRotate é religado.
 RTURN_ENABLED = true  -- liga/desliga a virada do R
-TURN_SPEED = 360      -- graus/s (velocidade máxima do giro)
-SIDE_ANGLE = 75       -- graus para o lado do inimigo
+TURN_SPEED = 1200     -- graus/s (velocidade máxima do giro)
+SIDE_ANGLE = 180      -- graus para o lado do inimigo
 HIT_DELAY = 0.45      -- segundos até o hit
-RETURN_EARLY = 0.15   -- segundos antes do hit para voltar a encarar
-RTURN_SMOOTH = 55     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
+RETURN_EARLY = 0.20   -- segundos antes do hit para voltar a encarar
+RTURN_SMOOTH = 15     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -1361,12 +1361,13 @@ local CONFIG = {
 
     -- ----- VIRADA DO R (opção configurável; espelha os tuneis do topo) -----
     RTurnEnabled = true,       -- liga/desliga a virada do R
-    RTurnSpeed = 360,          -- TURN_SPEED (graus/s)
-    RTurnSideAngle = 75,       -- SIDE_ANGLE (graus para o lado)
+    RTurnSpeed = 1200,         -- TURN_SPEED (graus/s)
+    RTurnSideAngle = 180,      -- SIDE_ANGLE (graus para o lado; 180 = de costas)
     RTurnSide = "dir",         -- "dir" ou "esq"
     RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
-    RTurnReturnEarly = 0.15,   -- RETURN_EARLY (segundos)
-    RTurnSmooth = 55,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
+    RTurnReturnEarly = 0.20,   -- RETURN_EARLY (segundos)
+    RTurnSmooth = 15,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
+    RTurnCfgV = 2,             -- versão do config da virada (migração)
     RTurnPreset = "humanizado", -- "legit" | "humanizado" | "virar" | "custom"
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
@@ -1514,8 +1515,24 @@ do
     SIDE_ANGLE = math.clamp(tonumber(CONFIG.RTurnSideAngle) or SIDE_ANGLE or 75, 0, 180)
     HIT_DELAY = math.clamp(tonumber(CONFIG.RTurnHitDelay) or HIT_DELAY or 0.45, 0.02, 5)
     RETURN_EARLY = math.clamp(tonumber(CONFIG.RTurnReturnEarly) or RETURN_EARLY or 0.15, 0, 5)
-    RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 55, 0, 100)
+    RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 15, 0, 100)
     CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
+    -- Migração: virada de 180° (de costas) com volta rápida nos últimos 200ms.
+    if tonumber(CONFIG.RTurnCfgV) ~= 2 then
+        RTURN_ENABLED = true
+        CONFIG.RTurnEnabled = true
+        TURN_SPEED = 1200
+        SIDE_ANGLE = 180
+        HIT_DELAY = 0.45
+        RETURN_EARLY = 0.20
+        RTURN_SMOOTH = 15
+        CONFIG.RTurnSpeed = TURN_SPEED
+        CONFIG.RTurnSideAngle = SIDE_ANGLE
+        CONFIG.RTurnHitDelay = HIT_DELAY
+        CONFIG.RTurnReturnEarly = RETURN_EARLY
+        CONFIG.RTurnSmooth = RTURN_SMOOTH
+        CONFIG.RTurnCfgV = 2
+    end
 end
 
 -- Migração do parry: garante o modo rage (OnlyFacingMe off, miss 0%) uma vez.
@@ -5758,9 +5775,9 @@ addSegmented("Preset da virada", {
     return CONFIG.RTurnPreset or "humanizado"
 end, function(v)
     local presets = {
-        legit = { speed = 260, angle = 55, hitDelay = 0.45, returnEarly = 0.20, smooth = 85 },
-        humanizado = { speed = 360, angle = 75, hitDelay = 0.45, returnEarly = 0.15, smooth = 55 },
-        virar = { speed = 540, angle = 120, hitDelay = 0.45, returnEarly = 0.15, smooth = 25 },
+        legit = { speed = 1000, angle = 180, hitDelay = 0.45, returnEarly = 0.24, smooth = 60 },
+        humanizado = { speed = 1200, angle = 180, hitDelay = 0.45, returnEarly = 0.20, smooth = 15 },
+        virar = { speed = 1440, angle = 180, hitDelay = 0.45, returnEarly = 0.16, smooth = 0 },
     }
     local p = presets[v]
     if p then
