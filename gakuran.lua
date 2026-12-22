@@ -1379,7 +1379,7 @@ local CONFIG = {
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
-    LokSpeed = 0,              -- 0..20: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 20 = máx)
+    LokSpeed = 0,              -- 0..100: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 100 = máx)
     LokSpeedRange = 45,        -- distância máx. (studs) do atacante para o Lok Speed puxar a câmera
     LokSpeedHumanize = true,   -- suaviza o movimento da câmera (rampa de aceleração/frenagem)
 
@@ -2253,7 +2253,7 @@ state.lokSpeed = (function()
 
     -- Chamado nos telegrafos de golpe: o inimigo "vai bater".
     local function onAttack(model)
-        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 20)
+        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 100)
         if speed <= 0 or not model then
             return
         end
@@ -2297,7 +2297,7 @@ state.lokSpeed = (function()
     end
 
     local function step()
-        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 20)
+        local speed = math.clamp(tonumber(CONFIG.LokSpeed) or 0, 0, 100)
         if speed <= 0 then
             if next(attacks) ~= nil then
                 attacks = {}
@@ -2355,8 +2355,9 @@ state.lokSpeed = (function()
         end
         local dt = math.clamp(now - (cur.lastStep or (now - 0.016)), 0.001, 0.05)
         cur.lastStep = now
-        -- 1..20: 0.35 rad/s (~20°/s) no 1 até 5.5 rad/s (~315°/s) no 20.
-        local rate = (0.35 + (speed / 20) * 5.15) * cur.speedVar
+        -- 1..100: ~0.6 rad/s (~35°/s) no 1, ~5.4 rad/s (~310°/s) no 20
+        -- (mesma sensação de antes) e até ~25 rad/s (~1430°/s) no 100.
+        local rate = (0.35 + (speed / 100) * 24.65) * cur.speedVar
         local maxStep
         if CONFIG.LokSpeedHumanize ~= false then
             -- Humanize: acelera suave (rampa tau), freia ao chegar perto do
@@ -5626,9 +5627,9 @@ addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
 addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.ParryLookSpeed end,
     function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
-addSlider("Lok Speed — puxa a câmera no ataque fora do FOV (0-20)", 0, 20, 1, 0, "",
+addSlider("Lok Speed — puxa a câmera no ataque fora do FOV (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.LokSpeed or 0 end,
-    function(v) CONFIG.LokSpeed = math.clamp(math.floor(v + 0.5), 0, 20) end)
+    function(v) CONFIG.LokSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
 addSlider("Alcance do Lok Speed (studs)", 5, 100, 1, 0, " studs",
     function() return CONFIG.LokSpeedRange or 45 end,
     function(v) CONFIG.LokSpeedRange = math.clamp(math.floor(v + 0.5), 5, 100) end)
