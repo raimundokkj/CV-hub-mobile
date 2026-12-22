@@ -1311,6 +1311,7 @@ local CONFIG = {
     ToggleCounterKey = "F8",
     ToggleAllKey     = "F6",    -- liga/desliga tudo (F9 fica livre para abrir o console do Roblox)
     APBreakerKey     = "F10",   -- liga/desliga o AP Breaker
+    ToggleRTurnKey    = "F5",   -- liga/desliga a virada do R (opção própria)
     MenuKey          = "RightShift", -- abre/fecha o menu
     ShowMenuOnStart  = true,
 
@@ -4274,6 +4275,19 @@ local function setAutoAll(v)
     end
 end
 
+-- Opção própria: liga/desliga a virada do R (usada pelo toggle, tecla e UI).
+state.setRTurn = function(v)
+    v = v and true or false
+    RTURN_ENABLED = v
+    CONFIG.RTurnEnabled = v
+    if not v and state.rTurn then
+        state.rTurn.finish()
+    end
+    if refreshUI then
+        refreshUI()
+    end
+end
+
 -- ========================= TECLAS ==================================
 local function resolveKey(v)
     return cvhubResolveBind(v)
@@ -4284,6 +4298,7 @@ local keys = {
     counter = resolveKey(CONFIG.ToggleCounterKey),
     all     = resolveKey(CONFIG.ToggleAllKey),
     breaker = resolveKey(CONFIG.APBreakerKey),
+    rturn   = resolveKey(CONFIG.ToggleRTurnKey),
     dsync   = resolveKey(CONFIG.DSyncKey),
     focus   = resolveKey(CONFIG.FocusKey),
     menu    = resolveKey(CONFIG.MenuKey),
@@ -4319,13 +4334,16 @@ local function applyCapturedKey(kc)
         elseif slot == "dsync" then
             CONFIG.DSyncKey = name
             keys.dsync = kc
+        elseif slot == "rturn" then
+            CONFIG.ToggleRTurnKey = name
+            keys.rturn = kc
         elseif slot == "focus" then
             CONFIG.FocusKey = name
             keys.focus = kc
         end
         log(string.format(
             "[Gakuran AC] Tecla do %s definida: %s",
-            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or (slot == "focus" and "Foco" or "Dsync"))),
+            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or (slot == "focus" and "Foco" or (slot == "rturn" and "Virada do R" or "Dsync")))),
             tostring(name)
         ))
     end
@@ -4431,6 +4449,9 @@ track(UserInputService.InputBegan:Connect(function(input, processed)
                 log("[Gakuran AC] Foco (1v1): nenhum jogador/NPC na frente dentro do alcance")
             end
         end
+    elseif cvhubMatchesBind(keys.rturn, input) then
+        state.setRTurn(not RTURN_ENABLED)
+        log(("[Gakuran AC] Virada do R: %s"):format(RTURN_ENABLED and "ON" or "OFF"))
     elseif cvhubMatchesBind(keys.all, input) then
         -- fallback caso o bind do CAS não esteja ativo; o debounce evita
         -- toggle duplicado quando o CAS e o InputBegan disparam juntos
@@ -4877,6 +4898,7 @@ tabDefs = {
     { id = "parry",    label = "PARRY",    icon = "◉" },
     { id = "counter",  label = "COUNTER",  icon = "✦" },
     { id = "breaker",  label = "AP BREAK", icon = "◆" },
+    { id = "rturn",    label = "VIRADA R", icon = "↻" },
     { id = "custom",   label = "CUSTOM",   icon = "★" },
     { id = "settings", label = "SETTINGS", icon = "⚙" },
 }
@@ -5350,6 +5372,8 @@ local function addKeybindRow(text, slot)
                 key = CONFIG.ToggleCounterKey
             elseif slot == "breaker" then
                 key = CONFIG.APBreakerKey
+            elseif slot == "rturn" then
+                key = CONFIG.ToggleRTurnKey
             elseif slot == "focus" then
                 key = CONFIG.FocusKey
             else
@@ -5648,17 +5672,15 @@ addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
     function() return CONFIG.CounterMinIntervalMs end,
     function(v) CONFIG.CounterMinIntervalMs = math.floor(v + 0.5) end)
 
+addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
+
+-- ================= PÁGINA: VIRADA DO R ============================
+currentPage = addPage("rturn", "VIRADA R")
+
 addSection("VIRADA DO R / M2 / HEAVY")
-addToggle("Ativar virada no R (manual)", function()
+addToggle("Ativar virada no R (opção própria)", function()
     return RTURN_ENABLED
-end, function(v)
-    RTURN_ENABLED = v and true or false
-    CONFIG.RTurnEnabled = RTURN_ENABLED
-    if not RTURN_ENABLED and state.rTurn then
-        state.rTurn.finish()
-    end
-    if refreshUI then refreshUI() end
-end)
+end, state.setRTurn)
 addSegmented("Preset da virada", {
     { label = "Legit", value = "legit" },
     { label = "Human.", value = "humanizado" },
@@ -5727,8 +5749,6 @@ addRefresh(function()
     end
 end)
 addInfo("Ao apertar R, desliga o AutoRotate e gira o personagem (HRP) no eixo Y com velocidade máxima TURN_SPEED (graus/s, por frame com dt, nunca instantâneo): vira SIDE_ANGLE graus para o lado do inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a encarar o inimigo recalculando o ângulo todo frame até o hit; no fim religa o AutoRotate. Presets: Legit (giro discreto ~55°), Humanizado (padrão ~75°), Virar+ (gira mais ~120°). Sliders ajustam fino e salvam no config.", 64)
-addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
-
 -- ================= PÁGINA: AP BREAKER ==============================
 currentPage = addPage("breaker", "AP BREAKER")
 addSection("AP BREAKER")
@@ -5801,6 +5821,7 @@ addKeybindRow("Tecla do Auto Counter", "counter")
 addKeybindRow("Tecla do AP Breaker", "breaker")
 addKeybindRow("Tecla do Dsync", "dsync")
 addKeybindRow("Tecla do Foco (1v1)", "focus")
+addKeybindRow("Tecla da Virada do R", "rturn")
 addInfo("Clique no botão da tecla e aperte a nova tecla ou botão do mouse (Esc cancela).\nToggle = aperta e alterna ON/OFF; Hold = só fica ON enquanto segura.\nRightShift mostra/oculta a UI • F6 liga/desliga tudo • F9 abre o console do Roblox.\nMobile: use a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) ou os toggles do menu.", 65)
 
 addSection("DSYNC")
@@ -6087,15 +6108,16 @@ task.spawn(function()
                 state.mobile.updateLayout(false)
             end
             subtitle.Text = string.format(
-                "Parry %s  •  Counter %s  •  APB %s  •  P:%d C:%d",
+                "Parry %s • Counter %s • APB %s • R %s • P:%d C:%d",
                 CONFIG.AutoParry and "ON" or "OFF",
                 CONFIG.AutoCounter and "ON" or "OFF",
                 CONFIG.APBreaker and "ON" or "OFF",
+                RTURN_ENABLED and "ON" or "OFF",
                 state.parries or 0,
                 state.counters or 0
             )
             if state.ui then
-                local anyOn = CONFIG.AutoParry or CONFIG.AutoCounter or CONFIG.APBreaker
+                local anyOn = CONFIG.AutoParry or CONFIG.AutoCounter or CONFIG.APBreaker or RTURN_ENABLED
                 if state.ui.pill then
                     state.ui.pill.BackgroundColor3 = anyOn and Color3.fromRGB(32, 132, 82) or THEME.panel2
                     state.ui.pillDot.BackgroundColor3 = anyOn and Color3.fromRGB(110, 240, 165) or THEME.off
