@@ -1381,6 +1381,7 @@ local CONFIG = {
     RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
     RTurnReturnEarly = 0.20,   -- RETURN_EARLY (segundos)
     RTurnSmooth = 15,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
+    RTurnStyle = "custom",       -- "boxing" | "karate" | "ali" | "taijutsu" | "basic" | "kyokushin" | "custom"
     RTurnCfgV = 2,             -- versão do config da virada (migração)
     RTurnPreset = "humanizado", -- "legit" | "humanizado" | "virar" | "custom"
 
@@ -5803,6 +5804,74 @@ addSection("VIRADA DO R / M2 / HEAVY")
 addToggle("Ativar virada no R (opção própria)", function()
     return RTURN_ENABLED
 end, state.setRTurn)
+do
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Parent = currentPage.frame,
+    })
+    place(row, 84)
+    new("TextLabel", {
+        Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 12,
+        TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "Config por estilo (sem Awakened) — HIT_DELAY = windup do R",
+        Parent = row,
+    })
+    local styles = {
+        { key = "boxing", label = "Boxing", speed = 520, angle = 90, hitDelay = 0.442, returnEarly = 0.23, smooth = 45 },
+        { key = "karate", label = "Karate", speed = 520, angle = 90, hitDelay = 0.500, returnEarly = 0.23, smooth = 50 },
+        { key = "ali", label = "Ali", speed = 600, angle = 120, hitDelay = 0.542, returnEarly = 0.27, smooth = 45 },
+        { key = "taijutsu", label = "Taijutsu", speed = 580, angle = 120, hitDelay = 0.550, returnEarly = 0.27, smooth = 50 },
+        { key = "basic", label = "Basic", speed = 760, angle = 180, hitDelay = 0.617, returnEarly = 0.28, smooth = 40 },
+        { key = "kyokushin", label = "Kyokushin", speed = 720, angle = 180, hitDelay = 0.650, returnEarly = 0.305, smooth = 50 },
+    }
+    state.ui.rTurnStyles = {}
+    for i, st in ipairs(styles) do
+        local col = (i - 1) % 3
+        local rowIdx = math.floor((i - 1) / 3)
+        local btn = new("TextButton", {
+            Position = UDim2.new(0, col * 0.333, 0, 20 + rowIdx * 30),
+            Size = UDim2.new(0.325, 0, 0, 26),
+            BackgroundColor3 = THEME.panel,
+            AutoButtonColor = true,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextColor3 = THEME.text,
+            Text = st.label,
+            Parent = row,
+        })
+        new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
+        new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
+        btn.MouseButton1Click:Connect(function()
+            TURN_SPEED = st.speed
+            SIDE_ANGLE = st.angle
+            HIT_DELAY = st.hitDelay
+            RETURN_EARLY = st.returnEarly
+            RTURN_SMOOTH = st.smooth
+            CONFIG.RTurnSpeed = st.speed
+            CONFIG.RTurnSideAngle = st.angle
+            CONFIG.RTurnHitDelay = st.hitDelay
+            CONFIG.RTurnReturnEarly = st.returnEarly
+            CONFIG.RTurnSmooth = st.smooth
+            CONFIG.RTurnStyle = st.key
+            CONFIG.RTurnPreset = "custom"
+            if refreshUI then refreshUI() end
+        end)
+        state.ui.rTurnStyles[st.key] = btn
+    end
+    addRefresh(function()
+        for key, btn in pairs(state.ui.rTurnStyles or {}) do
+            local active = (CONFIG.RTurnStyle == key)
+            btn.BackgroundColor3 = active and THEME.accent or THEME.panel
+            btn.TextColor3 = active and THEME.onAccent or THEME.text
+        end
+    end)
+end
 addSegmented("Preset da virada", {
     { label = "Legit", value = "legit" },
     { label = "Human.", value = "humanizado" },
