@@ -22,9 +22,10 @@
                      inimigo recalculando o ângulo todo frame até o hit; no
                      fim religa o AutoRotate. Tuneis: TURN_SPEED,
                      SIDE_ANGLE, HIT_DELAY, RETURN_EARLY.
-   * LOOK SPEED DO AUTO PARRY (aba PARRY) -> 0..100; na hora em que o Auto
-                     Parry prensa o Block, puxa a mira (câmera) na direção do
-                     agressor (0 = não puxa). Config: ParryLookSpeed.
+   * LOOK SPEED DO AUTO PARRY (aba PARRY) -> 0..100; quando o agressor
+                     está FORA do ParryRange, gira só o personagem (HRP) na
+                     direção dele, com a câmera travada (0 = não gira).
+                     Config: ParryLookSpeed.
    * FOCO EM UM ALVO (1V1, aba PARRY) -> escolhe uma pessoa (a mais próxima
                      da mira dentro do FOV/alcance) e só reage a ela: Auto
                      Parry e Auto Counter ignoram quem
