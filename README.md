@@ -4433,6 +4433,8 @@ local function applyCapturedKey(kc)
     if refreshUI then
         refreshUI()
     end
+    -- Salva na hora no CVHub_config.lua (não depende do loop de auto-save).
+    pcall(cfgSaveNow, true)
     return true
 end
 
