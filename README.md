@@ -5812,7 +5812,7 @@ do
         TextSize = 12,
         TextColor3 = THEME.text,
         TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "Config por estilo (sem Awakened) — HIT_DELAY = windup do R",
+        Text = "Presets por estilo (sem Awakened) — HIT_DELAY = windup do R",
         Parent = row,
     })
     local styles = {
