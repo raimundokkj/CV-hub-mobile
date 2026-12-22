@@ -82,6 +82,7 @@ TURN_SPEED = 360      -- graus/s (velocidade máxima do giro)
 SIDE_ANGLE = 75       -- graus para o lado do inimigo
 HIT_DELAY = 0.45      -- segundos até o hit
 RETURN_EARLY = 0.15   -- segundos antes do hit para voltar a encarar
+RTURN_SMOOTH = 55     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -1365,6 +1366,7 @@ local CONFIG = {
     RTurnSide = "dir",         -- "dir" ou "esq"
     RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
     RTurnReturnEarly = 0.15,   -- RETURN_EARLY (segundos)
+    RTurnSmooth = 55,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
     RTurnPreset = "humanizado", -- "legit" | "humanizado" | "virar" | "custom"
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
@@ -1512,6 +1514,7 @@ do
     SIDE_ANGLE = math.clamp(tonumber(CONFIG.RTurnSideAngle) or SIDE_ANGLE or 75, 0, 180)
     HIT_DELAY = math.clamp(tonumber(CONFIG.RTurnHitDelay) or HIT_DELAY or 0.45, 0.02, 5)
     RETURN_EARLY = math.clamp(tonumber(CONFIG.RTurnReturnEarly) or RETURN_EARLY or 0.15, 0, 5)
+    RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 55, 0, 100)
     CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
 end
 
@@ -3280,6 +3283,9 @@ state.rTurn = (function()
             hum = hum,
             pressAt = os.clock(),
             yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z),
+            returning = false,
+            velScale = 1,
+            phaseStart = os.clock(),
         }
         hum.AutoRotate = false
         active = s
@@ -3323,7 +3329,22 @@ state.rTurn = (function()
             end
             local diff = wrap(goal - cur.yaw)
             local turnSpeed = math.max(0, tonumber(TURN_SPEED) or 360)
-            local maxStep = math.rad(turnSpeed) * dt
+            -- Suavidade (0..100): 0 = seco (velocidade máxima na hora);
+            -- >0 = acelera gradualmente (ease-in) e freia ao chegar (clamp
+            -- natural no diff), mudando também ao entrar na volta.
+            local smoothness = math.clamp(tonumber(RTURN_SMOOTH) or tonumber(CONFIG.RTurnSmooth) or 55, 0, 100) / 100
+            if returning ~= cur.returning then
+                cur.returning = returning
+                cur.phaseStart = os.clock()
+                cur.velScale = (smoothness > 0.001) and (1 - 0.88 * smoothness) or 1
+            end
+            if smoothness > 0.001 then
+                local tau = 0.05 + 0.17 * smoothness
+                cur.velScale = cur.velScale + (1 - cur.velScale) * math.clamp(dt / tau, 0, 1)
+            else
+                cur.velScale = 1
+            end
+            local maxStep = math.rad(turnSpeed) * dt * cur.velScale
             cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
             hrp2.CFrame = CFrame.new(myPos) * CFrame.Angles(0, cur.yaw, 0)
             pcall(function()
@@ -5737,9 +5758,9 @@ addSegmented("Preset da virada", {
     return CONFIG.RTurnPreset or "humanizado"
 end, function(v)
     local presets = {
-        legit = { speed = 260, angle = 55, hitDelay = 0.45, returnEarly = 0.20 },
-        humanizado = { speed = 360, angle = 75, hitDelay = 0.45, returnEarly = 0.15 },
-        virar = { speed = 540, angle = 120, hitDelay = 0.45, returnEarly = 0.15 },
+        legit = { speed = 260, angle = 55, hitDelay = 0.45, returnEarly = 0.20, smooth = 85 },
+        humanizado = { speed = 360, angle = 75, hitDelay = 0.45, returnEarly = 0.15, smooth = 55 },
+        virar = { speed = 540, angle = 120, hitDelay = 0.45, returnEarly = 0.15, smooth = 25 },
     }
     local p = presets[v]
     if p then
@@ -5747,10 +5768,12 @@ end, function(v)
         SIDE_ANGLE = p.angle
         HIT_DELAY = p.hitDelay
         RETURN_EARLY = p.returnEarly
+        RTURN_SMOOTH = p.smooth
         CONFIG.RTurnSpeed = p.speed
         CONFIG.RTurnSideAngle = p.angle
         CONFIG.RTurnHitDelay = p.hitDelay
         CONFIG.RTurnReturnEarly = p.returnEarly
+        CONFIG.RTurnSmooth = p.smooth
         CONFIG.RTurnPreset = v
     end
 end)
@@ -5788,6 +5811,13 @@ addSlider("Voltar antes do hit (RETURN_EARLY, ms)", 0, 1500, 10, 0, " ms",
     function(v)
         RETURN_EARLY = math.clamp(math.floor(v + 0.5), 0, 1500) / 1000
         CONFIG.RTurnReturnEarly = RETURN_EARLY
+        CONFIG.RTurnPreset = "custom"
+    end)
+addSlider("Suavidade do giro (0 = seco, 100 = bem suave)", 0, 100, 1, 0, "%",
+    function() return RTURN_SMOOTH end,
+    function(v)
+        RTURN_SMOOTH = math.clamp(math.floor(v + 0.5), 0, 100)
+        CONFIG.RTurnSmooth = RTURN_SMOOTH
         CONFIG.RTurnPreset = "custom"
     end)
 state.ui.rTurnStatus = addInfo("", 24)
