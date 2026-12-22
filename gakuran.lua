@@ -1408,6 +1408,7 @@ local CONFIG = {
 
     -- ----- AUTO SAVE -----
     AutoSave = true,           -- salva/carrega as configurações automaticamente
+    CfgSaveV = 2,              -- versão do auto save (migração)
 
     -- ----- MOBILE / TOUCH -----
     MobileControls = true,     -- mostra a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) em dispositivos touch
@@ -1431,6 +1432,9 @@ local function cfgSerialize()
     for _, k in ipairs(keys) do
         local v = CONFIG[k]
         local tv = type(v)
+        if string.sub(k, 1, 1) == "_" then
+            -- chaves internas de status (não vão pro arquivo)
+        else
         if tv == "boolean" then
             lines[#lines + 1] = string.format("    [%q] = %s,", k, tostring(v))
         elseif tv == "number" then
@@ -1446,6 +1450,7 @@ local function cfgSerialize()
                 "    [%q] = {__color = {%.6f, %.6f, %.6f}},",
                 k, v.R, v.G, v.B
             )
+        end
         end
     end
     lines[#lines + 1] = "}"
@@ -1505,6 +1510,7 @@ local function cfgLoad()
         return false
     end
     cfgApplyLoaded(data)
+    CONFIG._cfgLoaded = true
     return true
 end
 
@@ -1538,6 +1544,13 @@ if tonumber(CONFIG.ParryCfgV) ~= 2 then
     CONFIG.ParryCfgV = 2
 end
 
+-- AutoSave: se o config antigo estava com AutoSave=false (ou nunca salvou),
+-- religa uma vez para o auto save voltar a funcionar.
+if tonumber(CONFIG.CfgSaveV) ~= 2 then
+    CONFIG.AutoSave = true
+    CONFIG.CfgSaveV = 2
+end
+
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
 -- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
 -- pular e migra uma vez para F7. Depois o usuario pode redefinir livremente.
@@ -1549,20 +1562,38 @@ end
 local configSaverAlive = true
 local lastSavedConfigText = nil
 
-local function cfgSaveNow(force)
-    if type(writefile) ~= "function" then
-        return false
+local function cfgWriteFile(path, text)
+    local fn = nil
+    if type(writefile) == "function" then
+        fn = writefile
+    elseif type(syn) == "table" and type(syn.writefile) == "function" then
+        fn = syn.writefile
+    elseif type(fluxus) == "table" and type(fluxus.writefile) == "function" then
+        fn = fluxus.writefile
     end
+    if not fn then
+        return false, "executor sem writefile"
+    end
+    local ok, err = pcall(fn, path, text)
+    return ok, err
+end
+
+local function cfgSaveNow(force)
     local okSer, text = pcall(cfgSerialize)
     if not okSer or type(text) ~= "string" then
+        CONFIG._cfgErr = "serialize: " .. tostring(text)
         return false
     end
     if not force and text == lastSavedConfigText then
         return true
     end
-    local okWrite = pcall(writefile, CONFIG_FILE, text)
+    local okWrite, err = cfgWriteFile(CONFIG_FILE, text)
     if okWrite then
         lastSavedConfigText = text
+        CONFIG._cfgSavedAt = os.date("%H:%M:%S")
+        CONFIG._cfgErr = nil
+    else
+        CONFIG._cfgErr = tostring(err)
     end
     return okWrite
 end
@@ -1573,7 +1604,7 @@ task.spawn(function()
         cfgSaveNow(true)
     end
     while configSaverAlive do
-        task.wait(0.5)
+        task.wait(0.3)
         if CONFIG.AutoSave then
             local okSer, text = pcall(cfgSerialize)
             if okSer and type(text) == "string" and text ~= lastSavedConfigText then
@@ -5930,6 +5961,19 @@ addSlider("Compensação de ping", 0.0, 2.0, 0.1, 1, "x",
     function() return CONFIG.PingCompensation end,
     function(v) CONFIG.PingCompensation = v end)
 addInfo("Config é salva automaticamente em CVHub_config.lua (writefile/readfile) e recarregada na próxima injeção.", 26)
+state.cfgStatusLbl = addInfo("", 24)
+addRefresh(function()
+    if not state.cfgStatusLbl then return end
+    local base = "AutoSave: " .. (CONFIG.AutoSave and "ON" or "OFF")
+    if CONFIG._cfgSavedAt then
+        base = base .. " | último save: " .. tostring(CONFIG._cfgSavedAt)
+    end
+    base = base .. " | carregado no load: " .. (CONFIG._cfgLoaded and "sim" or "não")
+    if CONFIG._cfgErr then
+        base = base .. " | ERRO: " .. tostring(CONFIG._cfgErr)
+    end
+    state.cfgStatusLbl.Text = base
+end)
 
 addSection("SCRIPT")
 local unloadBtn = new("TextButton", {
