@@ -78,11 +78,11 @@
 -- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
 -- AutoRotate é religado.
 RTURN_ENABLED = true  -- liga/desliga a virada do R
-TURN_SPEED = 420      -- graus/s (velocidade máxima do giro)
-SIDE_ANGLE = 90       -- graus para o lado do inimigo
-HIT_DELAY = 0.62      -- segundos até o hit
-RETURN_EARLY = 0.32   -- segundos antes do hit para voltar a encarar
-RTURN_SMOOTH = 60     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
+TURN_SPEED = 1200     -- graus/s (velocidade máxima do giro)
+SIDE_ANGLE = 180      -- graus para o lado do inimigo
+HIT_DELAY = 0.45      -- segundos até o hit
+RETURN_EARLY = 0.20   -- segundos antes do hit para voltar a encarar
+RTURN_SMOOTH = 15     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -1375,15 +1375,15 @@ local CONFIG = {
 
     -- ----- VIRADA DO R (opção configurável; espelha os tuneis do topo) -----
     RTurnEnabled = true,       -- liga/desliga a virada do R
-    RTurnSpeed = 420,          -- TURN_SPEED (graus/s)
-    RTurnSideAngle = 90,       -- SIDE_ANGLE (graus para o lado)
-    RTurnSide = "esq",         -- "dir" ou "esq"
-    RTurnHitDelay = 0.62,      -- HIT_DELAY (segundos)
-    RTurnReturnEarly = 0.32,   -- RETURN_EARLY (segundos)
-    RTurnSmooth = 60,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
+    RTurnSpeed = 1200,         -- TURN_SPEED (graus/s)
+    RTurnSideAngle = 180,      -- SIDE_ANGLE (graus para o lado)
+    RTurnSide = "dir",         -- "dir" ou "esq"
+    RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
+    RTurnReturnEarly = 0.20,   -- RETURN_EARLY (segundos)
+    RTurnSmooth = 15,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
     RTurnStyle = "custom",       -- "boxing" | "karate" | "ali" | "taijutsu" | "basic" | "kyokushin" | "custom"
-    RTurnCfgV = 3,             -- versão do config da virada (migração)
-    RTurnPreset = "legit",   -- "legit" | "humanizado" | "virar" | "custom"
+    RTurnCfgV = 4,             -- versão do config da virada (migração)
+    RTurnPreset = "custom",  -- boxing/karate/ali/taijutsu/basic/kyokushin/custom
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
@@ -1533,24 +1533,14 @@ do
     RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 15, 0, 100)
     CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
     -- Migração: virada de 180° (de costas) com volta rápida nos últimos 200ms.
-    if tonumber(CONFIG.RTurnCfgV) ~= 3 then
-        -- Preset "Legit" (igual ao print): 90° a 420°/s, 620ms até o hit,
-        -- 320ms de volta antes do hit, suavidade 60%, lado Esquerdo.
-        RTURN_ENABLED = true
-        CONFIG.RTurnEnabled = true
-        TURN_SPEED = 420
-        SIDE_ANGLE = 90
-        HIT_DELAY = 0.62
-        RETURN_EARLY = 0.32
-        RTURN_SMOOTH = 60
-        CONFIG.RTurnSpeed = TURN_SPEED
-        CONFIG.RTurnSideAngle = SIDE_ANGLE
-        CONFIG.RTurnSide = "esq"
-        CONFIG.RTurnHitDelay = HIT_DELAY
-        CONFIG.RTurnReturnEarly = RETURN_EARLY
-        CONFIG.RTurnSmooth = RTURN_SMOOTH
-        CONFIG.RTurnPreset = "legit"
-        CONFIG.RTurnCfgV = 3
+    if tonumber(CONFIG.RTurnCfgV) ~= 4 then
+        -- Presets agora são os estilos (Boxing, Karate, Ali, Taijutsu, Basic,
+        -- Kyokushin). Limpa nomes antigos de preset sem mexer nos valores.
+        local oldPreset = tostring(CONFIG.RTurnPreset or "")
+        if oldPreset == "legit" or oldPreset == "humanizado" or oldPreset == "virar" then
+            CONFIG.RTurnPreset = (type(CONFIG.RTurnStyle) == "string" and CONFIG.RTurnStyle ~= "custom") and CONFIG.RTurnStyle or "custom"
+        end
+        CONFIG.RTurnCfgV = 4
     end
 end
 
@@ -5863,7 +5853,7 @@ do
             CONFIG.RTurnReturnEarly = st.returnEarly
             CONFIG.RTurnSmooth = st.smooth
             CONFIG.RTurnStyle = st.key
-            CONFIG.RTurnPreset = "custom"
+            CONFIG.RTurnPreset = st.key
             if refreshUI then refreshUI() end
         end)
         state.ui.rTurnStyles[st.key] = btn
@@ -5876,36 +5866,6 @@ do
         end
     end)
 end
-addSegmented("Preset da virada", {
-    { label = "Legit", value = "legit" },
-    { label = "Human.", value = "humanizado" },
-    { label = "Virar+", value = "virar" },
-}, function()
-    return CONFIG.RTurnPreset or "humanizado"
-end, function(v)
-    local presets = {
-        legit = { speed = 420, angle = 90, hitDelay = 0.62, returnEarly = 0.32, smooth = 60, side = "esq" },
-        humanizado = { speed = 620, angle = 120, hitDelay = 0.45, returnEarly = 0.20, smooth = 35 },
-        virar = { speed = 900, angle = 180, hitDelay = 0.45, returnEarly = 0.16, smooth = 15 },
-    }
-    local p = presets[v]
-    if p then
-        TURN_SPEED = p.speed
-        SIDE_ANGLE = p.angle
-        HIT_DELAY = p.hitDelay
-        RETURN_EARLY = p.returnEarly
-        RTURN_SMOOTH = p.smooth
-        CONFIG.RTurnSpeed = p.speed
-        CONFIG.RTurnSideAngle = p.angle
-        CONFIG.RTurnHitDelay = p.hitDelay
-        CONFIG.RTurnReturnEarly = p.returnEarly
-        CONFIG.RTurnSmooth = p.smooth
-        if p.side then
-            CONFIG.RTurnSide = p.side
-        end
-        CONFIG.RTurnPreset = v
-    end
-end)
 addSlider("Graus para o lado (SIDE_ANGLE)", 0, 180, 5, 0, "°",
     function() return SIDE_ANGLE end,
     function(v)
@@ -5955,7 +5915,7 @@ addRefresh(function()
         state.ui.rTurnStatus.Text = tostring(RTURN_ENABLED and "" or "(desligada) ") .. tostring(state.rTurn.getStatus())
     end
 end)
-addInfo("Ao apertar R, desliga o AutoRotate e gira o personagem (HRP) no eixo Y com velocidade máxima TURN_SPEED (graus/s, por frame com dt, nunca instantâneo): vira SIDE_ANGLE graus para o lado do inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a encarar o inimigo recalculando o ângulo todo frame até o hit; no fim religa o AutoRotate. Presets: Legit (giro discreto ~55°), Humanizado (padrão ~75°), Virar+ (gira mais ~120°). Sliders ajustam fino e salvam no config.", 64)
+addInfo("Ao apertar R, desliga o AutoRotate e gira o personagem (HRP) no eixo Y com velocidade máxima TURN_SPEED (graus/s, por frame com dt, nunca instantâneo): vira SIDE_ANGLE graus para o lado do inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a encarar o inimigo recalculando o ângulo todo frame até o hit; no fim religa o AutoRotate. Presets por estilo (sem Awakened): Boxing, Karate, Ali, Taijutsu, Basic e Kyokushin — cada um aplica SIDE_ANGLE, TURN_SPEED, HIT_DELAY (windup do R do estilo), RETURN_EARLY e Suavidade. Sliders ajustam fino e salvam no config.", 64)
 -- ================= PÁGINA: AP BREAKER ==============================
 currentPage = addPage("breaker", "AP BREAKER")
 addSection("AP BREAKER")
