@@ -22,10 +22,7 @@
                      inimigo recalculando o ângulo todo frame até o hit; no
                      fim religa o AutoRotate. Tuneis: TURN_SPEED,
                      SIDE_ANGLE, HIT_DELAY, RETURN_EARLY.
-   * LOOK SPEED DO AUTO PARRY (aba PARRY) -> 0..100; quando o agressor
-                     está FORA do ParryRange, gira só o personagem (HRP) na
-                     direção dele, com a câmera travada (0 = não gira).
-                     Config: ParryLookSpeed.
+
   FOV (campo de visão):
    * ParryFOV e CounterFOV vão de 30 a 360 graus (direção da câmera).
      Se o inimigo (M1 ou crit/M2) estiver fora do FOV, o parry/counter
@@ -1377,8 +1374,7 @@ local CONFIG = {
     RTurnCfgV = 4,             -- versão do config da virada (migração)
     RTurnPreset = "custom",  -- boxing/karate/ali/taijutsu/basic/kyokushin/custom
 
-    -- ----- LOOK SPEED DO AUTO PARRY -----
-    ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
+
     LokSpeed = 0,              -- 0..100: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 100 = máx)
     LokSpeedRange = 45,        -- distância máx. (studs) do atacante para o Lok Speed puxar a câmera
     LokSpeedHumanize = true,   -- suaviza o movimento da câmera (rampa de aceleração/frenagem)
@@ -2087,137 +2083,6 @@ local function canUseCombat(char)
     return true
 end
 
--- ===================== LOOK SPEED DO AUTO PARRY =====================
--- Na hora em que o Auto Parry prensa o Block, gira o PERSONAGEM (HRP) na
--- direção do agressor, sem mexer na câmera. 0 = desligado; 100 = mais rápido.
-state.parryLook = (function()
-    local BIND = "GakuranAutoCombat_ParryLook"
-    local s = {
-        active = false,
-        target = nil,
-        rate = 0,
-        untilAt = 0,
-        hum = nil,
-        prevAutoRotate = nil,
-        camRot = nil,
-    }
-
-    local function wrap(a)
-        return (a + math.pi) % (2 * math.pi) - math.pi
-    end
-
-    local function stop()
-        if not s.active then
-            return
-        end
-        s.active = false
-        if s.hum and s.prevAutoRotate ~= nil then
-            pcall(function()
-                if s.hum.Parent and s.hum.AutoRotate == false then
-                    s.hum.AutoRotate = s.prevAutoRotate
-                end
-            end)
-        end
-        s.target = nil
-        s.hum = nil
-        s.prevAutoRotate = nil
-        s.camRot = nil
-        pcall(function()
-            RunService:UnbindFromRenderStep(BIND)
-        end)
-    end
-
-    local function step()
-        if not s.active then
-            return
-        end
-        local char = getLocalChar()
-        local target = s.target
-        if not char or not target or not target.Parent or os.clock() >= s.untilAt or not CONFIG.AutoParry then
-            stop()
-            return
-        end
-        local hrp = getHRP(char)
-        local thrp = getHRP(target)
-        if not hrp or not thrp then
-            stop()
-            return
-        end
-        local aimPart = target:FindFirstChild("Head") or thrp
-        local aimPos = aimPart and aimPart.Position or thrp.Position
-        local myPos = hrp.Position
-        local dx = aimPos.X - myPos.X
-        local dz = aimPos.Z - myPos.Z
-        if math.abs(dx) + math.abs(dz) < 1e-3 then
-            stop()
-            return
-        end
-        local targetYaw = math.atan2(-dx, -dz)
-        local curYaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z)
-        local diff = wrap(targetYaw - curYaw)
-        if math.abs(diff) < 0.015 then
-            stop()
-            return
-        end
-        local maxStep = s.rate * (1 / 60)
-        local stepA = math.clamp(diff, -maxStep, maxStep)
-        hrp.CFrame = CFrame.new(myPos) * CFrame.Angles(0, curYaw + stepA, 0)
-        if s.hum then
-            pcall(function()
-                if s.hum.Parent and s.hum.AutoRotate == true then
-                    s.hum.AutoRotate = false
-                end
-            end)
-        end
-        pcall(function()
-            hrp.AssemblyAngularVelocity = Vector3.zero
-        end)
-        -- Garantia extra: a câmera fica travada na orientação de antes do
-        -- giro (só a posição segue o jogo). Assim nem shift lock/first person
-        -- ou qualquer script do jogo puxa a câmera junto com o personagem.
-        local cam = Workspace.CurrentCamera
-        if cam then
-            if not s.camRot then
-                s.camRot = cam.CFrame - cam.CFrame.Position
-            end
-            cam.CFrame = CFrame.new(cam.CFrame.Position) * s.camRot
-        end
-    end
-
-    local function start(target)
-        local speed = math.clamp(tonumber(CONFIG.ParryLookSpeed) or 0, 0, 100)
-        if speed <= 0 or not target then
-            return
-        end
-        stop()
-        local char = getLocalChar()
-        local hrp = char and getHRP(char)
-        if not char or not hrp then
-            return
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        s.active = true
-        s.target = target
-        s.rate = 0.4 + (speed / 100) * 9.6
-        s.untilAt = os.clock() + 0.8
-        s.hum = hum
-        s.prevAutoRotate = nil
-        s.camRot = nil
-        if hum then
-            s.prevAutoRotate = hum.AutoRotate
-            pcall(function()
-                hum.AutoRotate = false
-            end)
-        end
-        pcall(function()
-            RunService:UnbindFromRenderStep(BIND)
-        end)
-        RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, step)
-    end
-
-    return { start = start, stop = stop, isActive = function() return s.active end }
-end)()
-
 -- ===================== LOK SPEED (CÂMERA NO FOV DO PARRY) ============
 -- Só puxa a câmera quando um inimigo está PRESTES A BATER (telegrafo de
 -- M1Windup / StyleCritWindup / fallback do crit) e ele está FORA do FOV do
@@ -2306,9 +2171,7 @@ state.lokSpeed = (function()
             cur.target = nil
             return
         end
-        if state.parryLook and state.parryLook.isActive and state.parryLook.isActive() then
-            return
-        end
+
         local char = getLocalChar()
         if not char then
             return
@@ -2425,9 +2288,7 @@ local function pressBlock(kind, releaseAt, attacker)
         log("[Gakuran AC] Block.Block erro:", err)
         return false
     end
-    if attacker then
-        pcall(state.parryLook.stop)
-    end
+
     -- Mantem o mesmo "credito" de input que o CombatInputReplication do jogo grava.
     local credit = rawget(_G, "__GakuranAcCombatInputCreditAt")
     if type(credit) ~= "table" then
@@ -3336,14 +3197,7 @@ local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, s
     end
     state.lastM1Broadcast[charModel] = os.clock()
     local dist = getDistance(charModel, lc)
-    -- Look Speed: só gira o personagem quando o cara está FORA do alcance
-    -- do Auto Parry (ParryRange) e dentro do alcance de tracking.
-    if dist and (tonumber(CONFIG.ParryLookSpeed) or 0) > 0 and CONFIG.AutoParry then
-        local lookOut = math.max(CONFIG.ParryRange * 2, 60)
-        if dist > CONFIG.ParryRange and dist <= lookOut then
-            pcall(state.parryLook.start, charModel)
-        end
-    end
+
     if not dist or dist > CONFIG.ParryRange then
         return
     end
@@ -3394,14 +3248,6 @@ local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
         return
     end
 
-    -- Look Speed: só gira o personagem quando o cara está FORA do alcance
-    -- do Auto Parry (ParryRange).
-    if (tonumber(CONFIG.ParryLookSpeed) or 0) > 0 and dist > CONFIG.ParryRange then
-        local lookOut = math.max(CONFIG.ParryRange * 2, 60)
-        if dist <= lookOut then
-            pcall(state.parryLook.start, model)
-        end
-    end
 
     if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
         pcall(state.lokSpeed.onAttack, model)
@@ -4187,7 +4033,7 @@ local function setAutoParry(v)
     CONFIG.AutoParry = v
     if not v then
         state.hits = {}
-        state.parryLook.stop()
+
         releaseBlock("off")
     end
     if refreshUI then
@@ -5624,9 +5470,7 @@ addSlider("Alcance do parry", 5, 80, 1, 0, " studs",
 addSlider("FOV do Auto Parry (graus)", 30, 360, 5, 0, "°",
     function() return CONFIG.ParryFOV end,
     function(v) CONFIG.ParryFOV = math.clamp(math.floor(v + 0.5), 30, 360) end)
-addSlider("Look Speed no parry (0-100)", 0, 100, 1, 0, "",
-    function() return CONFIG.ParryLookSpeed end,
-    function(v) CONFIG.ParryLookSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
+
 addSlider("Lok Speed — puxa a câmera no ataque fora do FOV (0-100)", 0, 100, 1, 0, "",
     function() return CONFIG.LokSpeed or 0 end,
     function(v) CONFIG.LokSpeed = math.clamp(math.floor(v + 0.5), 0, 100) end)
@@ -6219,7 +6063,6 @@ function api.Destroy()
         cfgSaveNow(true)
     end
     stopAPBreaker()
-    state.parryLook.stop()
     state.lokSpeed.stop()
     state.rTurn.destroy()
     for _, c in ipairs(conns) do
