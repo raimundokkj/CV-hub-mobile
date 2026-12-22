@@ -78,11 +78,11 @@
 -- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
 -- AutoRotate é religado.
 RTURN_ENABLED = true  -- liga/desliga a virada do R
-TURN_SPEED = 1200     -- graus/s (velocidade máxima do giro)
-SIDE_ANGLE = 180      -- graus para o lado do inimigo
-HIT_DELAY = 0.45      -- segundos até o hit
-RETURN_EARLY = 0.20   -- segundos antes do hit para voltar a encarar
-RTURN_SMOOTH = 15     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
+TURN_SPEED = 420      -- graus/s (velocidade máxima do giro)
+SIDE_ANGLE = 90       -- graus para o lado do inimigo
+HIT_DELAY = 0.62      -- segundos até o hit
+RETURN_EARLY = 0.32   -- segundos antes do hit para voltar a encarar
+RTURN_SMOOTH = 60     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -1375,15 +1375,15 @@ local CONFIG = {
 
     -- ----- VIRADA DO R (opção configurável; espelha os tuneis do topo) -----
     RTurnEnabled = true,       -- liga/desliga a virada do R
-    RTurnSpeed = 1200,         -- TURN_SPEED (graus/s)
-    RTurnSideAngle = 180,      -- SIDE_ANGLE (graus para o lado; 180 = de costas)
-    RTurnSide = "dir",         -- "dir" ou "esq"
-    RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
-    RTurnReturnEarly = 0.20,   -- RETURN_EARLY (segundos)
-    RTurnSmooth = 15,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
+    RTurnSpeed = 420,          -- TURN_SPEED (graus/s)
+    RTurnSideAngle = 90,       -- SIDE_ANGLE (graus para o lado)
+    RTurnSide = "esq",         -- "dir" ou "esq"
+    RTurnHitDelay = 0.62,      -- HIT_DELAY (segundos)
+    RTurnReturnEarly = 0.32,   -- RETURN_EARLY (segundos)
+    RTurnSmooth = 60,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
     RTurnStyle = "custom",       -- "boxing" | "karate" | "ali" | "taijutsu" | "basic" | "kyokushin" | "custom"
-    RTurnCfgV = 2,             -- versão do config da virada (migração)
-    RTurnPreset = "humanizado", -- "legit" | "humanizado" | "virar" | "custom"
+    RTurnCfgV = 3,             -- versão do config da virada (migração)
+    RTurnPreset = "legit",   -- "legit" | "humanizado" | "virar" | "custom"
 
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
@@ -1533,20 +1533,24 @@ do
     RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 15, 0, 100)
     CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
     -- Migração: virada de 180° (de costas) com volta rápida nos últimos 200ms.
-    if tonumber(CONFIG.RTurnCfgV) ~= 2 then
+    if tonumber(CONFIG.RTurnCfgV) ~= 3 then
+        -- Preset "Legit" (igual ao print): 90° a 420°/s, 620ms até o hit,
+        -- 320ms de volta antes do hit, suavidade 60%, lado Esquerdo.
         RTURN_ENABLED = true
         CONFIG.RTurnEnabled = true
-        TURN_SPEED = 1200
-        SIDE_ANGLE = 180
-        HIT_DELAY = 0.45
-        RETURN_EARLY = 0.20
-        RTURN_SMOOTH = 15
+        TURN_SPEED = 420
+        SIDE_ANGLE = 90
+        HIT_DELAY = 0.62
+        RETURN_EARLY = 0.32
+        RTURN_SMOOTH = 60
         CONFIG.RTurnSpeed = TURN_SPEED
         CONFIG.RTurnSideAngle = SIDE_ANGLE
+        CONFIG.RTurnSide = "esq"
         CONFIG.RTurnHitDelay = HIT_DELAY
         CONFIG.RTurnReturnEarly = RETURN_EARLY
         CONFIG.RTurnSmooth = RTURN_SMOOTH
-        CONFIG.RTurnCfgV = 2
+        CONFIG.RTurnPreset = "legit"
+        CONFIG.RTurnCfgV = 3
     end
 end
 
@@ -5880,9 +5884,9 @@ addSegmented("Preset da virada", {
     return CONFIG.RTurnPreset or "humanizado"
 end, function(v)
     local presets = {
-        legit = { speed = 1000, angle = 180, hitDelay = 0.45, returnEarly = 0.24, smooth = 60 },
-        humanizado = { speed = 1200, angle = 180, hitDelay = 0.45, returnEarly = 0.20, smooth = 15 },
-        virar = { speed = 1440, angle = 180, hitDelay = 0.45, returnEarly = 0.16, smooth = 0 },
+        legit = { speed = 420, angle = 90, hitDelay = 0.62, returnEarly = 0.32, smooth = 60, side = "esq" },
+        humanizado = { speed = 620, angle = 120, hitDelay = 0.45, returnEarly = 0.20, smooth = 35 },
+        virar = { speed = 900, angle = 180, hitDelay = 0.45, returnEarly = 0.16, smooth = 15 },
     }
     local p = presets[v]
     if p then
@@ -5896,6 +5900,9 @@ end, function(v)
         CONFIG.RTurnHitDelay = p.hitDelay
         CONFIG.RTurnReturnEarly = p.returnEarly
         CONFIG.RTurnSmooth = p.smooth
+        if p.side then
+            CONFIG.RTurnSide = p.side
+        end
         CONFIG.RTurnPreset = v
     end
 end)
