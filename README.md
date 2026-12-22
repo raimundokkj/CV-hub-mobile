@@ -77,6 +77,7 @@
 -- inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a
 -- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
 -- AutoRotate é religado.
+RTURN_ENABLED = true  -- liga/desliga a virada do R
 TURN_SPEED = 360      -- graus/s (velocidade máxima do giro)
 SIDE_ANGLE = 75       -- graus para o lado do inimigo
 HIT_DELAY = 0.45      -- segundos até o hit
@@ -1331,6 +1332,15 @@ local CONFIG = {
     CounterMaxAttempts = 3,    -- tentativas se o M2 não confirmar (ex.: lockout curto após soltar o block)
     CounterRetryDelayMs = 50,  -- espera (ms) entre tentativas
 
+    -- ----- VIRADA DO R (opção configurável; espelha os tuneis do topo) -----
+    RTurnEnabled = true,       -- liga/desliga a virada do R
+    RTurnSpeed = 360,          -- TURN_SPEED (graus/s)
+    RTurnSideAngle = 75,       -- SIDE_ANGLE (graus para o lado)
+    RTurnSide = "dir",         -- "dir" ou "esq"
+    RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
+    RTurnReturnEarly = 0.15,   -- RETURN_EARLY (segundos)
+    RTurnPreset = "humanizado", -- "legit" | "humanizado" | "virar" | "custom"
+
     -- ----- LOOK SPEED DO AUTO PARRY -----
     ParryLookSpeed = 50,       -- 0..100: gira o personagem para o agressor quando ele está fora do ParryRange (0 = não gira)
 
@@ -1468,6 +1478,16 @@ local function cfgLoad()
 end
 
 cfgLoad()
+
+-- Sincroniza os tuneis do topo com o config salvo (UI/persistência).
+do
+    RTURN_ENABLED = CONFIG.RTurnEnabled ~= false
+    TURN_SPEED = math.clamp(tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 360, 0, 2880)
+    SIDE_ANGLE = math.clamp(tonumber(CONFIG.RTurnSideAngle) or SIDE_ANGLE or 75, 0, 180)
+    HIT_DELAY = math.clamp(tonumber(CONFIG.RTurnHitDelay) or HIT_DELAY or 0.45, 0.02, 5)
+    RETURN_EARLY = math.clamp(tonumber(CONFIG.RTurnReturnEarly) or RETURN_EARLY or 0.15, 0, 5)
+    CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
+end
 
 -- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
 -- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
@@ -3211,6 +3231,9 @@ state.rTurn = (function()
     end
 
     local function start(char)
+        if not RTURN_ENABLED then
+            return
+        end
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if not hrp or not hum then
@@ -3256,11 +3279,12 @@ state.rTurn = (function()
             local returnEarly = math.clamp(tonumber(RETURN_EARLY) or 0.15, 0, hitDelay)
             local sideDeg = math.clamp(tonumber(SIDE_ANGLE) or 75, 0, 180)
             local returning = elapsed >= (hitDelay - returnEarly)
+            local dirSign = (CONFIG.RTurnSide == "esq") and -1 or 1
             local goal
             if returning then
                 goal = enemyYaw
             else
-                goal = enemyYaw + math.rad(sideDeg)
+                goal = enemyYaw + math.rad(sideDeg) * dirSign
             end
             local diff = wrap(goal - cur.yaw)
             local turnSpeed = math.max(0, tonumber(TURN_SPEED) or 360)
@@ -3280,6 +3304,9 @@ state.rTurn = (function()
     end
 
     local bindConn = UserInputService.InputBegan:Connect(function(input, processed)
+        if not RTURN_ENABLED then
+            return
+        end
         local kc = input.KeyCode
         if kc ~= Enum.KeyCode.R and kc ~= Enum.KeyCode.ButtonR1 then
             return
@@ -5621,6 +5648,85 @@ addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
     function() return CONFIG.CounterMinIntervalMs end,
     function(v) CONFIG.CounterMinIntervalMs = math.floor(v + 0.5) end)
 
+addSection("VIRADA DO R / M2 / HEAVY")
+addToggle("Ativar virada no R (manual)", function()
+    return RTURN_ENABLED
+end, function(v)
+    RTURN_ENABLED = v and true or false
+    CONFIG.RTurnEnabled = RTURN_ENABLED
+    if not RTURN_ENABLED and state.rTurn then
+        state.rTurn.finish()
+    end
+    if refreshUI then refreshUI() end
+end)
+addSegmented("Preset da virada", {
+    { label = "Legit", value = "legit" },
+    { label = "Human.", value = "humanizado" },
+    { label = "Virar+", value = "virar" },
+}, function()
+    return CONFIG.RTurnPreset or "humanizado"
+end, function(v)
+    local presets = {
+        legit = { speed = 260, angle = 55, hitDelay = 0.45, returnEarly = 0.20 },
+        humanizado = { speed = 360, angle = 75, hitDelay = 0.45, returnEarly = 0.15 },
+        virar = { speed = 540, angle = 120, hitDelay = 0.45, returnEarly = 0.15 },
+    }
+    local p = presets[v]
+    if p then
+        TURN_SPEED = p.speed
+        SIDE_ANGLE = p.angle
+        HIT_DELAY = p.hitDelay
+        RETURN_EARLY = p.returnEarly
+        CONFIG.RTurnSpeed = p.speed
+        CONFIG.RTurnSideAngle = p.angle
+        CONFIG.RTurnHitDelay = p.hitDelay
+        CONFIG.RTurnReturnEarly = p.returnEarly
+        CONFIG.RTurnPreset = v
+    end
+end)
+addSlider("Graus para o lado (SIDE_ANGLE)", 0, 180, 5, 0, "°",
+    function() return SIDE_ANGLE end,
+    function(v)
+        SIDE_ANGLE = math.clamp(math.floor(v + 0.5), 0, 180)
+        CONFIG.RTurnSideAngle = SIDE_ANGLE
+        CONFIG.RTurnPreset = "custom"
+    end)
+addSegmented("Lado da virada", {
+    { label = "Esq", value = "esq" },
+    { label = "Dir", value = "dir" },
+}, function()
+    return CONFIG.RTurnSide or "dir"
+end, function(v)
+    CONFIG.RTurnSide = v
+end)
+addSlider("Velocidade do giro (TURN_SPEED, graus/s)", 0, 1440, 10, 0, " °/s",
+    function() return TURN_SPEED end,
+    function(v)
+        TURN_SPEED = math.clamp(math.floor(v + 0.5), 0, 1440)
+        CONFIG.RTurnSpeed = TURN_SPEED
+        CONFIG.RTurnPreset = "custom"
+    end)
+addSlider("Tempo até o hit (HIT_DELAY, ms)", 100, 3000, 10, 0, " ms",
+    function() return math.floor((tonumber(HIT_DELAY) or 0.45) * 1000 + 0.5) end,
+    function(v)
+        HIT_DELAY = math.clamp(math.floor(v + 0.5), 100, 3000) / 1000
+        CONFIG.RTurnHitDelay = HIT_DELAY
+        CONFIG.RTurnPreset = "custom"
+    end)
+addSlider("Voltar antes do hit (RETURN_EARLY, ms)", 0, 1500, 10, 0, " ms",
+    function() return math.floor((tonumber(RETURN_EARLY) or 0.15) * 1000 + 0.5) end,
+    function(v)
+        RETURN_EARLY = math.clamp(math.floor(v + 0.5), 0, 1500) / 1000
+        CONFIG.RTurnReturnEarly = RETURN_EARLY
+        CONFIG.RTurnPreset = "custom"
+    end)
+state.ui.rTurnStatus = addInfo("", 24)
+addRefresh(function()
+    if state.ui.rTurnStatus and state.rTurn and state.rTurn.getStatus then
+        state.ui.rTurnStatus.Text = tostring(RTURN_ENABLED and "" or "(desligada) ") .. tostring(state.rTurn.getStatus())
+    end
+end)
+addInfo("Ao apertar R, desliga o AutoRotate e gira o personagem (HRP) no eixo Y com velocidade máxima TURN_SPEED (graus/s, por frame com dt, nunca instantâneo): vira SIDE_ANGLE graus para o lado do inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a encarar o inimigo recalculando o ângulo todo frame até o hit; no fim religa o AutoRotate. Presets: Legit (giro discreto ~55°), Humanizado (padrão ~75°), Virar+ (gira mais ~120°). Sliders ajustam fino e salvam no config.", 64)
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
 -- ================= PÁGINA: AP BREAKER ==============================
