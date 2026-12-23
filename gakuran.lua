@@ -67,11 +67,11 @@
 -- encarar o inimigo recalculando o ângulo todo frame até o hit; no fim o
 -- AutoRotate é religado.
 RTURN_ENABLED = true  -- liga/desliga a virada do R
-TURN_SPEED = 1200     -- graus/s (velocidade máxima do giro)
-SIDE_ANGLE = 180      -- graus para o lado do inimigo
-HIT_DELAY = 0.45      -- segundos até o hit
-RETURN_EARLY = 0.20   -- segundos antes do hit para voltar a encarar
-RTURN_SMOOTH = 15     -- 0..100: suavidade do giro (0 = seco/resposta na hora; 100 = bem suave, acelera e freia)
+TURN_SPEED = 780      -- Back Turn Speed (graus/s)
+SIDE_ANGLE = 180      -- virada de costas (180 graus)
+HIT_DELAY = 0.45      -- fallback do tempo ate o hit (o estilo e detectado sozinho)
+RETURN_EARLY = 0.10   -- Back Turn Lead (segundos antes do hit)
+RTURN_SMOOTH = 0      -- legado (volta completa dentro do Turn Back Time)
 
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
@@ -141,6 +141,13 @@ local function cvhubSetupMobile(deps)
     local mobile = state.mobile
     if not mobile then return end
 
+    local function run(fn)
+        if deps.runHome then
+            deps.runHome(fn)
+        else
+            pcall(fn)
+        end
+    end
     local bar = new("Frame", {
         Name = "MobileQuickBar",
         Position = UDim2.new(1, -364, 0, 52),
@@ -218,51 +225,87 @@ local function cvhubSetupMobile(deps)
     mobile.refresh = refresh
 
     btnAll.MouseButton1Click:Connect(function()
-        deps.triggerToggleAll()
-        refresh()
+        run(function()
+            deps.triggerToggleAll()
+            refresh()
+        end)
     end)
     btnCounter.MouseButton1Click:Connect(function()
-        deps.setAutoCounter(not config.AutoCounter)
-        log(("[Gakuran AC] Auto Counter: %s"):format(config.AutoCounter and "ON" or "OFF"))
-        refresh()
+        run(function()
+            deps.setAutoCounter(not config.AutoCounter)
+            log(("[Gakuran AC] Auto Counter: %s"):format(config.AutoCounter and "ON" or "OFF"))
+            refresh()
+        end)
     end)
     btnAPB.MouseButton1Click:Connect(function()
-        deps.setAPBreaker(not config.APBreaker)
-        log(("[Gakuran AC] AP Breaker: %s"):format(config.APBreaker and "ON" or "OFF"))
-        refresh()
+        run(function()
+            deps.setAPBreaker(not config.APBreaker)
+            log(("[Gakuran AC] AP Breaker: %s"):format(config.APBreaker and "ON" or "OFF"))
+            refresh()
+        end)
     end)
     btnDsync.MouseButton1Click:Connect(function()
-        deps.setDsync(not config.DSync)
-        log(("[Gakuran AC] Dsync: %s"):format(config.DSync and "ON" or "OFF"))
-        refresh()
+        run(function()
+            deps.setDsync(not config.DSync)
+            log(("[Gakuran AC] Dsync: %s"):format(config.DSync and "ON" or "OFF"))
+            refresh()
+        end)
     end)
     btnRTurn.MouseButton1Click:Connect(function()
-        if deps.setRTurn then
-            deps.setRTurn(not (config.RTurnEnabled ~= false))
-        end
-        log(("[Gakuran AC] Virada do R: %s"):format((config.RTurnEnabled ~= false) and "ON" or "OFF"))
-        refresh()
+        run(function()
+            if deps.setRTurn then
+                deps.setRTurn(not (config.RTurnEnabled ~= false))
+            end
+            log(("[Gakuran AC] Virada do R: %s"):format((config.RTurnEnabled ~= false) and "ON" or "OFF"))
+            refresh()
+        end)
     end)
 
     -- PARRY: Toggle = toque liga/desliga; Hold = segure o botao enquanto mira.
     local parryHeld = false
     btnParry.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            if config.ParryActivationMode == "hold" then
-                parryHeld = true
-                mobile.parryHeld = true
-                if not config.AutoParry then
-                    deps.setAutoParry(true)
-                    refresh()
+        run(function()
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                if config.ParryActivationMode == "hold" then
+                    parryHeld = true
+                    mobile.parryHeld = true
+                    if not config.AutoParry then
+                        deps.setAutoParry(true)
+                        refresh()
+                    end
                 end
             end
-        end
+        end)
     end)
     btnParry.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            if parryHeld then
+        run(function()
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                if parryHeld then
+                    parryHeld = false
+                    mobile.parryHeld = false
+                    if config.AutoParry then
+                        deps.setAutoParry(false)
+                        refresh()
+                    end
+                end
+            end
+        end)
+    end)
+    btnParry.MouseButton1Click:Connect(function()
+        run(function()
+            if config.ParryActivationMode ~= "hold" then
+                deps.setAutoParry(not config.AutoParry)
+                log(("[Gakuran AC] Auto Parry: %s"):format(config.AutoParry and "ON" or "OFF"))
+                refresh()
+            end
+        end)
+    end)
+    track(uis.InputEnded:Connect(function(input)
+        run(function()
+            if parryHeld and (input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1) then
                 parryHeld = false
                 mobile.parryHeld = false
                 if config.AutoParry then
@@ -270,53 +313,41 @@ local function cvhubSetupMobile(deps)
                     refresh()
                 end
             end
-        end
-    end)
-    btnParry.MouseButton1Click:Connect(function()
-        if config.ParryActivationMode ~= "hold" then
-            deps.setAutoParry(not config.AutoParry)
-            log(("[Gakuran AC] Auto Parry: %s"):format(config.AutoParry and "ON" or "OFF"))
-            refresh()
-        end
-    end)
-    track(uis.InputEnded:Connect(function(input)
-        if parryHeld and (input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1) then
-            parryHeld = false
-            mobile.parryHeld = false
-            if config.AutoParry then
-                deps.setAutoParry(false)
-                refresh()
-            end
-        end
+        end)
     end))
 
-    -- Arrastar a barra pela alca "≡".
+    -- Arrastar a barra pela alca "=".
     local mobileDrag = nil
     handle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1 then
-            mobileDrag = {
-                x = bar.AbsolutePosition.X,
-                y = bar.AbsolutePosition.Y,
-                px = input.Position.X,
-                py = input.Position.Y,
-            }
-        end
+        run(function()
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                mobileDrag = {
+                    x = bar.AbsolutePosition.X,
+                    y = bar.AbsolutePosition.Y,
+                    px = input.Position.X,
+                    py = input.Position.Y,
+                }
+            end
+        end)
     end)
     track(uis.InputChanged:Connect(function(input)
-        if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseMovement) then
-            local dx = input.Position.X - mobileDrag.px
-            local dy = input.Position.Y - mobileDrag.py
-            bar.Position = UDim2.new(0, math.floor(mobileDrag.x + dx + 0.5), 0, math.floor(mobileDrag.y + dy + 0.5))
-        end
+        run(function()
+            if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseMovement) then
+                local dx = input.Position.X - mobileDrag.px
+                local dy = input.Position.Y - mobileDrag.py
+                bar.Position = UDim2.new(0, math.floor(mobileDrag.x + dx + 0.5), 0, math.floor(mobileDrag.y + dy + 0.5))
+            end
+        end)
     end))
     track(uis.InputEnded:Connect(function(input)
-        if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1) then
-            mobileDrag = nil
-        end
+        run(function()
+            if mobileDrag and (input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1) then
+                mobileDrag = nil
+            end
+        end)
     end))
 
     addRefresh(refresh)
@@ -1966,7 +1997,7 @@ local CONFIG = {
                                -- (60 ms = meio da janela de perfect block de 125 ms)
     BlockHoldAfterHitMs = 160, -- mantém o block apertado por + este tempo (ms) após o golpe
     ParryMissChance = 0,       -- 0..100%: chance de NÃO dar parry em um golpe (0 = rage/dá parry em tudo; 100 = nunca)
-    ParryCfgV = 2,             -- versão do config do parry (migração)
+    ParryCfgV = 3,             -- versao do config do parry (migracao)
 
     -- ----- AUTO COUNTER -----
     CounterDelayMs = 100,      -- delay (ms) depois do início do crit inimigo p/ apertar M2
@@ -1979,15 +2010,17 @@ local CONFIG = {
 
     -- ----- VIRADA DO R (opção configurável; espelha os tuneis do topo) -----
     RTurnEnabled = true,       -- liga/desliga a virada do R
-    RTurnSpeed = 1200,         -- TURN_SPEED (graus/s)
-    RTurnSideAngle = 180,      -- SIDE_ANGLE (graus para o lado)
+    RTurnSpeed = 780,          -- Back Turn Speed (graus/s)
+    RTurnBackTimeMs = 130,     -- Turn Back Time (ms): tempo da volta ate encarar o inimigo
+    RTurnLeadMs = 100,         -- Back Turn Lead (ms): antecedencia antes do hit
+    RTurnSideAngle = 180,      -- legado (virada sempre de 180 graus)
     RTurnSide = "dir",         -- "dir" ou "esq"
-    RTurnHitDelay = 0.45,      -- HIT_DELAY (segundos)
-    RTurnReturnEarly = 0.20,   -- RETURN_EARLY (segundos)
-    RTurnSmooth = 15,          -- 0..100: suavidade do giro (0 = seco; 100 = bem suave)
-    RTurnStyle = "custom",       -- "boxing" | "karate" | "ali" | "taijutsu" | "basic" | "kyokushin" | "custom"
-    RTurnCfgV = 4,             -- versão do config da virada (migração)
-    RTurnPreset = "custom",  -- boxing/karate/ali/taijutsu/basic/kyokushin/custom
+    RTurnHitDelay = 0.45,      -- legado/fallback do tempo ate o hit
+    RTurnReturnEarly = 0.10,   -- legado
+    RTurnSmooth = 0,           -- legado
+    RTurnStyle = "custom",     -- legado
+    RTurnCfgV = 5,             -- versao do config da virada (migracao)
+    RTurnPreset = "custom",    -- legado
 
 
     LokSpeed = 0,              -- 0..100: puxa a câmera pro inimigo quando ele VAI BATER e está FORA do FOV do Parry (0 = desligado; 100 = máx)
@@ -2008,6 +2041,7 @@ local CONFIG = {
 
     -- ----- CUSTOM (aparência do menu CV Hub) -----
     HideDevConsole = false,    -- true = esconde o console do Roblox (F9); false = F9 abre normal
+    HideConsoleV = 0,          -- versao da migracao do bloqueio do console (F9)
     CustomAccent = Color3.fromRGB(255, 86, 86),        -- cor de destaque
     CustomBackground = Color3.fromRGB(15, 17, 23),     -- fundo do menu
     CustomPanel = Color3.fromRGB(26, 30, 41),          -- painéis/linhas
@@ -2131,45 +2165,61 @@ end
 
 cfgLoad()
 
--- Sincroniza os tuneis do topo com o config salvo (UI/persistência).
+-- Sincroniza os tuneis do topo com o config salvo (UI/persistencia).
 do
     RTURN_ENABLED = CONFIG.RTurnEnabled ~= false
-    TURN_SPEED = math.clamp(tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 360, 0, 2880)
-    SIDE_ANGLE = math.clamp(tonumber(CONFIG.RTurnSideAngle) or SIDE_ANGLE or 75, 0, 180)
-    HIT_DELAY = math.clamp(tonumber(CONFIG.RTurnHitDelay) or HIT_DELAY or 0.45, 0.02, 5)
-    RETURN_EARLY = math.clamp(tonumber(CONFIG.RTurnReturnEarly) or RETURN_EARLY or 0.15, 0, 5)
-    RTURN_SMOOTH = math.clamp(tonumber(CONFIG.RTurnSmooth) or RTURN_SMOOTH or 15, 0, 100)
-    CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
-    -- Migração: virada de 180° (de costas) com volta rápida nos últimos 200ms.
-    if tonumber(CONFIG.RTurnCfgV) ~= 4 then
-        -- Presets agora são os estilos (Boxing, Karate, Ali, Taijutsu, Basic,
-        -- Kyokushin). Limpa nomes antigos de preset sem mexer nos valores.
-        local oldPreset = tostring(CONFIG.RTurnPreset or "")
-        if oldPreset == "legit" or oldPreset == "humanizado" or oldPreset == "virar" then
-            CONFIG.RTurnPreset = (type(CONFIG.RTurnStyle) == "string" and CONFIG.RTurnStyle ~= "custom") and CONFIG.RTurnStyle or "custom"
-        end
-        CONFIG.RTurnCfgV = 4
+
+    -- Config antiga da virada (RTurnCfgV < 5): zera para o modelo novo de
+    -- 3 sliders (Back Turn Speed / Turn Back Time / Back Turn Lead).
+    if tonumber(CONFIG.RTurnCfgV or 0) ~= 5 then
+        CONFIG.RTurnSpeed = 780
+        CONFIG.RTurnBackTimeMs = 130
+        CONFIG.RTurnLeadMs = 100
+        CONFIG.RTurnSideAngle = 180
+        CONFIG.RTurnHitDelay = 0.45
+        CONFIG.RTurnReturnEarly = 0.10
+        CONFIG.RTurnSmooth = 0
+        CONFIG.RTurnPreset = "custom"
+        CONFIG.RTurnCfgV = 5
     end
+
+    CONFIG.RTurnSpeed = math.clamp(tonumber(CONFIG.RTurnSpeed) or 780, 0, 2880)
+    CONFIG.RTurnBackTimeMs = math.clamp(tonumber(CONFIG.RTurnBackTimeMs) or 130, 20, 1000)
+    CONFIG.RTurnLeadMs = math.clamp(tonumber(CONFIG.RTurnLeadMs) or 100, 0, 1000)
+    CONFIG.RTurnHitDelay = math.clamp(tonumber(CONFIG.RTurnHitDelay) or 0.45, 0.02, 5)
+    CONFIG.RTurnSide = (CONFIG.RTurnSide == "esq") and "esq" or "dir"
+
+    TURN_SPEED = CONFIG.RTurnSpeed
+    SIDE_ANGLE = 180
+    HIT_DELAY = CONFIG.RTurnHitDelay
+    RETURN_EARLY = CONFIG.RTurnLeadMs / 1000
+    RTURN_SMOOTH = 0
 end
 
--- Migração do parry: garante o modo rage (OnlyFacingMe off, miss 0%) uma vez.
-if tonumber(CONFIG.ParryCfgV) ~= 2 then
+-- Migracao do parry (v3): garante o modo rage (OnlyFacingMe off, miss 0%).
+if tonumber(CONFIG.ParryCfgV or 0) ~= 3 then
     CONFIG.OnlyFacingMe = false
     CONFIG.ParryMissChance = 0
-    CONFIG.ParryCfgV = 2
+    CONFIG.ParryCfgV = 3
+end
+
+-- Console do Roblox (F9): liga uma vez para o script nao aparecer no F9.
+if tonumber(CONFIG.HideConsoleV or 0) ~= 1 then
+    CONFIG.HideDevConsole = true
+    CONFIG.HideConsoleV = 1
 end
 
 -- AutoSave: se o config antigo estava com AutoSave=false (ou nunca salvou),
 -- religa uma vez para o auto save voltar a funcionar.
-if tonumber(CONFIG.CfgSaveV) ~= 2 then
+if tonumber(CONFIG.CfgSaveV or 0) ~= 2 then
     CONFIG.AutoSave = true
     CONFIG.CfgSaveV = 2
 end
 
--- Space/ButtonA sao o pulo padrao do jogo. Se o config antigo ficou com
--- AutoParry=false e a tecla Space, assume que foi desligado sem querer ao
--- pular e migra uma vez para F7. Depois o usuario pode redefinir livremente.
-if (CONFIG.ToggleParryKey == "Space" or CONFIG.ToggleParryKey == "ButtonA") and CONFIG.AutoParry == false then
+-- Space/ButtonA sao o pulo padrao do jogo: nunca deixe o toggle do parry
+-- preso neles (senao pular desliga o Auto Parry). Migra sempre para F7 e
+-- religa o Auto Parry se estava desligado por causa disso.
+if CONFIG.ToggleParryKey == "Space" or CONFIG.ToggleParryKey == "ButtonA" then
     CONFIG.ToggleParryKey = "F7"
     CONFIG.AutoParry = true
 end
@@ -2513,6 +2563,26 @@ local state = {
     latencySamples = nil,     -- amostras recentes de latencia de ida
 }
 
+-- Identidade do executor: callbacks vindos do engine (input, botoes, threads)
+-- as vezes rodam com identidade baixa e falham ao mexer em propriedades de
+-- UI ("lacking capability Plugin"), gerando erro no F9. runHome sobe para a
+-- identidade do executor (>= 8), executa dentro de pcall e restaura no fim.
+do
+    local homeId = 8
+    if identityGetter then
+        local okId, vId = pcall(identityGetter)
+        if okId and type(vId) == "number" and vId > 8 then
+            homeId = vId
+        end
+    end
+    state.homeIdentity = homeId
+    state.runHome = function(fn)
+        local restoreHome = pushIdentity(homeId)
+        local okRun, errRun = pcall(fn)
+        if restoreHome then restoreHome() end
+        return okRun, errRun
+    end
+end
 local conns = {}
 local function track(conn)
     conns[#conns + 1] = conn
@@ -2903,7 +2973,9 @@ state.lokSpeed = (function()
     pcall(function()
         RunService:UnbindFromRenderStep(BIND)
     end)
-    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, step)
+    RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
+        pcall(step, dt)
+    end)
     return {
         onAttack = onAttack,
         stop = function()
@@ -3026,7 +3098,9 @@ state.blatantTurn = (function()
         pcall(function()
             RunService:UnbindFromRenderStep(BIND)
         end)
-        RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, step)
+        RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, function(dt)
+            pcall(step, dt)
+        end)
     end
 
     return { start = start, stop = stop }
@@ -3835,22 +3909,38 @@ state.rTurn = (function()
             return
         end
         finish()
+        local styleKey = "basic"
+        local okStyle, sk = pcall(getStyleKey, char)
+        if okStyle and type(sk) == "string" then
+            styleKey = sk
+        end
+        local hitDelayR = nil
+        if type(cvhubCritTimingFromConfig) == "function" then
+            local okW, w = pcall(cvhubCritTimingFromConfig, state, char, getStyleKey, getCombatConfig, getCombatUtils, safeRequirePath, ReplicatedStorage)
+            if okW and type(w) == "number" and w > 0 then
+                hitDelayR = w
+            end
+        end
+        if not hitDelayR then
+            local styleDelays = { boxing = 0.442, karate = 0.500, ali = 0.542, taijutsu = 0.550, basic = 0.617, kyokushin = 0.650 }
+            hitDelayR = styleDelays[styleKey] or math.max(0.02, tonumber(HIT_DELAY) or 0.45)
+        end
         local s = {
             char = char,
             hum = hum,
             pressAt = os.clock(),
             yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z),
-            returning = false,
-            velScale = 1,
-            phaseStart = os.clock(),
+            hitDelay = math.clamp(hitDelayR, 0.08, 2.0),
             enemy = nearestEnemy(char, hrp.Position),
         }
         hum.AutoRotate = false
         active = s
-        statusText = string.format("Virada R: girando %.0f° pro lado e voltando %.2fs antes do hit",
-            tonumber(SIDE_ANGLE) or 75, tonumber(RETURN_EARLY) or 0.15)
-        -- RenderStep na prioridade Last: roda DEPOIS do personagem/câmera do
-        -- jogo, então a rotação não briga com o facing/anim do M2 (sem tremer).
+        statusText = string.format("Virada R: %.0f graus/s | volta %.0fms | lead %.0fms",
+            tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 780,
+            tonumber(CONFIG.RTurnBackTimeMs) or 130,
+            tonumber(CONFIG.RTurnLeadMs) or 100)
+        -- RenderStep na prioridade Last: roda DEPOIS do personagem/camera do
+        -- jogo, entao a rotacao nao briga com o facing/anim do M2 (sem tremer).
         local stepFn = (function(dt)
             local cur = active
             if not cur then
@@ -3863,9 +3953,9 @@ state.rTurn = (function()
                 return
             end
             local myPos = hrp2.Position
-            -- Mantém o inimigo travado no do aperto do R (evita trocar de
-            -- alvo e tremer quando dois estão quase na mesma distância);
-            -- só reescolhe se ele morrer/sumir.
+            -- Mantem o inimigo travado no do aperto do R (evita trocar de
+            -- alvo e tremer quando dois estao quase na mesma distancia);
+            -- so reescolhe se ele morrer/sumir.
             local enemy = cur.enemy
             local ehum = enemy and enemy:FindFirstChildOfClass("Humanoid")
             if not enemy or not ehum or ehum.Health <= 0 or not enemy.Parent then
@@ -3884,36 +3974,30 @@ state.rTurn = (function()
             end
             local enemyYaw = math.atan2(-to.X, -to.Z)
             local elapsed = os.clock() - cur.pressAt
-            local hitDelay = math.max(0.02, tonumber(HIT_DELAY) or 0.45)
-            local returnEarly = math.clamp(tonumber(RETURN_EARLY) or 0.15, 0, hitDelay)
-            local sideDeg = math.clamp(tonumber(SIDE_ANGLE) or 75, 0, 180)
-            local returning = elapsed >= (hitDelay - returnEarly)
-            local dirSign = (CONFIG.RTurnSide == "esq") and -1 or 1
-            local goal
-            if returning then
-                goal = enemyYaw
+            local hitDelay = math.max(0.08, tonumber(cur.hitDelay) or tonumber(HIT_DELAY) or 0.45)
+            local backTime = math.clamp((tonumber(CONFIG.RTurnBackTimeMs) or 130) / 1000, 0.02, 1.0)
+            local lead = math.clamp((tonumber(CONFIG.RTurnLeadMs) or 100) / 1000, 0, math.max(0, hitDelay - 0.02))
+            local returnStart = math.max(0, hitDelay - lead - backTime)
+            local returnEnd = hitDelay - lead
+            if elapsed < returnStart then
+                -- Fase 1: vira de costas (180 graus do inimigo) na velocidade Back Turn Speed.
+                local dirSign = (CONFIG.RTurnSide == "esq") and -1 or 1
+                local goal = enemyYaw + math.pi * dirSign
+                local diff = wrap(goal - cur.yaw)
+                local turnSpeed = math.max(0, tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 780)
+                local maxStep = math.rad(turnSpeed) * dt
+                if maxStep > 0 then
+                    cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
+                end
+            elseif elapsed < returnEnd then
+                -- Fase 2: volta a encarar o inimigo em Turn Back Time.
+                local remaining = math.max(0.001, returnEnd - elapsed)
+                local diff = wrap(enemyYaw - cur.yaw)
+                cur.yaw = cur.yaw + diff * math.clamp(dt / remaining, 0, 1)
             else
-                goal = enemyYaw + math.rad(sideDeg) * dirSign
+                -- Fase 3: encarando o inimigo durante o Back Turn Lead ate o hit.
+                cur.yaw = enemyYaw
             end
-            local diff = wrap(goal - cur.yaw)
-            local turnSpeed = math.max(0, tonumber(TURN_SPEED) or 360)
-            -- Suavidade (0..100): 0 = seco (velocidade máxima na hora);
-            -- >0 = acelera gradualmente (ease-in) e freia ao chegar (clamp
-            -- natural no diff), mudando também ao entrar na volta.
-            local smoothness = math.clamp(tonumber(RTURN_SMOOTH) or tonumber(CONFIG.RTurnSmooth) or 55, 0, 100) / 100
-            if returning ~= cur.returning then
-                cur.returning = returning
-                cur.phaseStart = os.clock()
-                cur.velScale = (smoothness > 0.001) and (1 - 0.88 * smoothness) or 1
-            end
-            if smoothness > 0.001 then
-                local tau = 0.05 + 0.17 * smoothness
-                cur.velScale = cur.velScale + (1 - cur.velScale) * math.clamp(dt / tau, 0, 1)
-            else
-                cur.velScale = 1
-            end
-            local maxStep = math.rad(turnSpeed) * dt * cur.velScale
-            cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
             hrp2.CFrame = CFrame.new(myPos) * CFrame.Angles(0, cur.yaw, 0)
             pcall(function()
                 hrp2.AssemblyAngularVelocity = Vector3.zero
@@ -3929,27 +4013,31 @@ state.rTurn = (function()
         pcall(function()
             RunService:UnbindFromRenderStep("GakuranAutoCombat_RTurn")
         end)
-        RunService:BindToRenderStep("GakuranAutoCombat_RTurn", Enum.RenderPriority.Last.Value, stepFn)
+        RunService:BindToRenderStep("GakuranAutoCombat_RTurn", Enum.RenderPriority.Last.Value, function(dt)
+            pcall(stepFn, dt)
+        end)
     end
 
     local bindConn = UserInputService.InputBegan:Connect(function(input, processed)
-        if not RTURN_ENABLED then
-            return
-        end
-        local kc = input.KeyCode
-        if kc ~= Enum.KeyCode.R and kc ~= Enum.KeyCode.ButtonR1 then
-            return
-        end
-        local okF, focused = pcall(function()
-            return UserInputService:GetFocusedTextBox()
+        state.runHome(function()
+            if not RTURN_ENABLED then
+                return
+            end
+            local kc = input.KeyCode
+            if kc ~= Enum.KeyCode.R and kc ~= Enum.KeyCode.ButtonR1 then
+                return
+            end
+            local okF, focused = pcall(function()
+                return UserInputService:GetFocusedTextBox()
+            end)
+            if okF and focused then
+                return
+            end
+            local char = getLocalChar()
+            if char then
+                start(char)
+            end
         end)
-        if okF and focused then
-            return
-        end
-        local char = getLocalChar()
-        if char then
-            start(char)
-        end
     end)
 
     return {
@@ -4305,17 +4393,21 @@ local function watchCharacter(model)
     watched[model] = true
     -- Conexão guardada em `conns` via `track` (definido acima)
     track(model:GetAttributeChangedSignal("M2Cooldown"):Connect(function()
-        if model:GetAttribute("M2Cooldown") == true then
-            onCritAttribute(model)
-        end
+        pcall(function()
+            if model:GetAttribute("M2Cooldown") == true then
+                onCritAttribute(model)
+            end
+        end)
     end))
     if model:GetAttribute("Sprinting") == true then
         state.lastSprintAt[model] = os.clock()
     end
     track(model:GetAttributeChangedSignal("Sprinting"):Connect(function()
-        if model:GetAttribute("Sprinting") == true then
-            state.lastSprintAt[model] = os.clock()
-        end
+        pcall(function()
+            if model:GetAttribute("Sprinting") == true then
+                state.lastSprintAt[model] = os.clock()
+            end
+        end)
     end))
     pcall(hookCharacterAnimations, model)
 end
@@ -4373,8 +4465,12 @@ local function onNetEvent(eventName, ...)
     end
 end
 
-track(BroadcastURE.OnClientEvent:Connect(onNetEvent))
-track(ClientRemote.OnClientEvent:Connect(onNetEvent))
+track(BroadcastURE.OnClientEvent:Connect(function(...)
+    pcall(onNetEvent, ...)
+end))
+track(ClientRemote.OnClientEvent:Connect(function(...)
+    pcall(onNetEvent, ...)
+end))
 
 -- ====================== LOOP PRINCIPAL =============================
 local function onHeartbeat()
@@ -4576,7 +4672,9 @@ local function onHeartbeat()
     end
 end
 
-track(RunService.Heartbeat:Connect(onHeartbeat))
+track(RunService.Heartbeat:Connect(function()
+    pcall(onHeartbeat)
+end))
 
 -- ================== SISTEMA DE RANGE / FOV (VISUAL) =================
 -- Criados só no cliente (não replicam pro servidor/outros jogadores):
@@ -4798,7 +4896,9 @@ local function updateRangeIndicator()
     updateCone(counterCone, counterConeOn, counterFOV, CONFIG.CounterRange, base, fwd, right, 0.10)
 end
 
-track(RunService.Heartbeat:Connect(updateRangeIndicator))
+track(RunService.Heartbeat:Connect(function()
+    pcall(updateRangeIndicator)
+end))
 
 -- ==================== WATCH DE PERSONAGENS =========================
 local function watchPlayer(plr)
@@ -5080,8 +5180,12 @@ if keys.all and keys.all.EnumType == Enum.KeyCode then
             "GakuranAutoCombat_ToggleAll",
             function(_, inputState)
                 if inputState == Enum.UserInputState.Begin then
-                    hideDevConsole()
-                    triggerToggleAll()
+                    if state.runHome then
+                        state.runHome(function()
+                            hideDevConsole()
+                            triggerToggleAll()
+                        end)
+                    end
                 end
                 return Enum.ContextActionResult.Sink
             end,
@@ -5093,60 +5197,61 @@ if keys.all and keys.all.EnumType == Enum.KeyCode then
 end
 
 track(UserInputService.InputBegan:Connect(function(input, processed)
-    local kc = input.KeyCode
-    -- Captura de keybind vem antes do "processed" e de qualquer atalho.
-    if capturingBind then
-        if kc == Enum.KeyCode.Escape then
-            capturingBind = nil
-            if refreshUI then refreshUI() end
+    state.runHome(function()
+        local kc = input.KeyCode
+        -- Captura de keybind vem antes do "processed" e de qualquer atalho.
+        if capturingBind then
+            if kc == Enum.KeyCode.Escape then
+                capturingBind = nil
+                if refreshUI then refreshUI() end
+                return
+            end
+            local bind = cvhubBindFromInput(input)
+            if bind then
+                applyCapturedKey(bind)
+            end
             return
         end
-        local bind = cvhubBindFromInput(input)
-        if bind then
-            applyCapturedKey(bind)
+        if processed then
+            -- Mesmo se o CoreGui "consumir" o F6, ainda executa o toggle-all e
+            -- garante que o console (se o bloqueio estiver ligado) fique escondido.
+            if cvhubMatchesBind(keys.all, input) then
+                hideDevConsole()
+                triggerToggleAll()
+            end
+            return
         end
-        return
-    end
-    if processed then
-        -- Mesmo se o CoreGui "consumir" o F6, ainda executa o toggle-all e
-        -- garante que o console (se o bloqueio estiver ligado) fique escondido.
-        if cvhubMatchesBind(keys.all, input) then
+        if cvhubMatchesBind(keys.menu, input) then
+            if toggleMenu then
+                toggleMenu()
+            end
+        elseif cvhubMatchesBind(keys.parry, input) then
+            handleParryKeyDown()
+        elseif cvhubMatchesBind(keys.counter, input) then
+            setAutoCounter(not CONFIG.AutoCounter)
+            log(("[Gakuran AC] Auto Counter: %s"):format(CONFIG.AutoCounter and "ON" or "OFF"))
+        elseif cvhubMatchesBind(keys.breaker, input) then
+            setAPBreaker(not CONFIG.APBreaker)
+            log(("[Gakuran AC] AP Breaker: %s"):format(CONFIG.APBreaker and "ON" or "OFF"))
+        elseif cvhubMatchesBind(keys.dsync, input) then
+            setDsync(not CONFIG.DSync)
+            log(("[Gakuran AC] Dsync: %s"):format(CONFIG.DSync and "ON" or "OFF"))
+        elseif cvhubMatchesBind(keys.rturn, input) then
+            state.setRTurn(not RTURN_ENABLED)
+            log(("[Gakuran AC] Virada do R: %s"):format(RTURN_ENABLED and "ON" or "OFF"))
+        elseif cvhubMatchesBind(keys.all, input) then
             hideDevConsole()
             triggerToggleAll()
         end
-        return
-    end
-    if cvhubMatchesBind(keys.menu, input) then
-        if toggleMenu then
-            toggleMenu()
-        end
-    elseif cvhubMatchesBind(keys.parry, input) then
-        handleParryKeyDown()
-    elseif cvhubMatchesBind(keys.counter, input) then
-        setAutoCounter(not CONFIG.AutoCounter)
-        log(("[Gakuran AC] Auto Counter: %s"):format(CONFIG.AutoCounter and "ON" or "OFF"))
-    elseif cvhubMatchesBind(keys.breaker, input) then
-        setAPBreaker(not CONFIG.APBreaker)
-        log(("[Gakuran AC] AP Breaker: %s"):format(CONFIG.APBreaker and "ON" or "OFF"))
-    elseif cvhubMatchesBind(keys.dsync, input) then
-        setDsync(not CONFIG.DSync)
-        log(("[Gakuran AC] Dsync: %s"):format(CONFIG.DSync and "ON" or "OFF"))
-
-    elseif cvhubMatchesBind(keys.rturn, input) then
-        state.setRTurn(not RTURN_ENABLED)
-        log(("[Gakuran AC] Virada do R: %s"):format(RTURN_ENABLED and "ON" or "OFF"))
-    elseif cvhubMatchesBind(keys.all, input) then
-        -- fallback caso o bind do CAS não esteja ativo; o debounce evita
-        -- toggle duplicado quando o CAS e o InputBegan disparam juntos
-        hideDevConsole()
-        triggerToggleAll()
-    end
+    end)
 end))
 
 track(UserInputService.InputEnded:Connect(function(input)
-    if cvhubMatchesBind(keys.parry, input) then
-        handleParryKeyUp()
-    end
+    state.runHome(function()
+        if cvhubMatchesBind(keys.parry, input) then
+            handleParryKeyUp()
+        end
+    end)
 end))
 
 -- ============================ MENU (UI) ============================
@@ -5556,36 +5661,44 @@ local function addPage(id, label)
 end
 
 refreshTabStyles = function()
-    for tid, it in pairs(tabButtons) do
-        local active = (tid == activePageId)
-        if it.btn then
-            it.btn.BackgroundColor3 = active and THEME.panel2 or THEME.panel
-            it.indicator.Visible = active
-            it.iconBox.BackgroundColor3 = active and THEME.accent or THEME.panel2
-            it.iconTxt.TextColor3 = active and THEME.onAccent or THEME.subtext
-            it.lbl.TextColor3 = active and THEME.text or THEME.subtext
-        else
-            it.BackgroundColor3 = active and THEME.accent or THEME.panel
-            it.TextColor3 = active and THEME.onAccent or THEME.subtext
+    local restoreHome = pushIdentity(state.homeIdentity or 8)
+    pcall(function()
+        for tid, it in pairs(tabButtons) do
+            local active = (tid == activePageId)
+            pcall(function()
+                if it.btn then
+                    it.btn.BackgroundColor3 = active and THEME.panel2 or THEME.panel
+                    it.indicator.Visible = active
+                    it.iconBox.BackgroundColor3 = active and THEME.accent or THEME.panel2
+                    it.iconTxt.TextColor3 = active and THEME.onAccent or THEME.subtext
+                    it.lbl.TextColor3 = active and THEME.text or THEME.subtext
+                else
+                    it.BackgroundColor3 = active and THEME.accent or THEME.panel
+                    it.TextColor3 = active and THEME.onAccent or THEME.subtext
+                end
+            end)
         end
-    end
+    end)
+    if restoreHome then restoreHome() end
 end
 
 local function selectPage(id)
-    local page = pages[id]
-    if not page then
-        return
-    end
-    currentPage = page
-    activePageId = id
-    for _, p in ipairs(pageOrder) do
-        p.frame.Visible = (p.id == id)
-    end
-    local h = page.cursor + 8
-    page.frame.Size = UDim2.new(1, 0, 0, h)
-    scroll.CanvasSize = UDim2.new(0, 0, 0, h)
-    scroll.CanvasPosition = Vector2.new(0, 0)
-    refreshTabStyles()
+    state.runHome(function()
+        local page = pages[id]
+        if not page then
+            return
+        end
+        currentPage = page
+        activePageId = id
+        for _, p in ipairs(pageOrder) do
+            p.frame.Visible = (p.id == id)
+        end
+        local h = page.cursor + 8
+        page.frame.Size = UDim2.new(1, 0, 0, h)
+        scroll.CanvasSize = UDim2.new(0, 0, 0, h)
+        scroll.CanvasPosition = Vector2.new(0, 0)
+        refreshTabStyles()
+    end)
 end
 
 -- ------------------------- Navegação lateral (sidebar) -------------
@@ -5672,7 +5785,9 @@ do
             Parent = btn,
         })
         btn.MouseButton1Click:Connect(function()
-            selectPage(def.id)
+            state.runHome(function()
+                selectPage(def.id)
+            end)
         end)
         tabButtons[def.id] = {
             btn = btn,
@@ -5892,8 +6007,10 @@ local function addToggle(text, getter, setter)
     end
 
     row.MouseButton1Click:Connect(function()
-        setter(not getter())
-        refresh()
+        state.runHome(function()
+            setter(not getter())
+            refresh()
+        end)
     end)
 
     addRefresh(refresh)
@@ -5997,11 +6114,13 @@ local function addSlider(text, minV, maxV, stepV, decimals, suffix, getter, sett
     end
 
     track.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            activeSlider = applyAt
-            applyAt(input.Position.X)
-        end
+        state.runHome(function()
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                activeSlider = applyAt
+                applyAt(input.Position.X)
+            end
+        end)
     end)
 
     addRefresh(refresh)
@@ -6045,12 +6164,14 @@ local function addKeybindRow(text, slot)
     new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
 
     btn.MouseButton1Click:Connect(function()
-        if capturingBind == slot then
-            capturingBind = nil
-            if refreshUI then refreshUI() end
-        else
-            startKeyCapture(slot)
-        end
+        state.runHome(function()
+            if capturingBind == slot then
+                capturingBind = nil
+                if refreshUI then refreshUI() end
+            else
+                startKeyCapture(slot)
+            end
+        end)
     end)
 
     local function refresh()
@@ -6125,8 +6246,10 @@ local function addSegmented(text, options, getter, setter)
         new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
         new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.55 }).Parent = btn
         btn.MouseButton1Click:Connect(function()
-            setter(opt.value)
-            if refreshUI then refreshUI() end
+            state.runHome(function()
+                setter(opt.value)
+                if refreshUI then refreshUI() end
+            end)
         end)
         buttons[#buttons + 1] = { btn = btn, value = opt.value }
     end
@@ -6217,12 +6340,14 @@ local function addPresetGrid(presets)
         new("UICorner", { CornerRadius = UDim.new(0, 8) }).Parent = btn
         new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
         btn.MouseButton1Click:Connect(function()
-            CONFIG.CustomAccent = p.accent
-            CONFIG.CustomBackground = p.bg
-            CONFIG.CustomPanel = p.panel
-            CONFIG.CustomGradientColor = p.grad
-            CONFIG.CustomGradient = true
-            applyTheme()
+            state.runHome(function()
+                CONFIG.CustomAccent = p.accent
+                CONFIG.CustomBackground = p.bg
+                CONFIG.CustomPanel = p.panel
+                CONFIG.CustomGradientColor = p.grad
+                CONFIG.CustomGradient = true
+                applyTheme()
+            end)
         end)
     end
     return row
@@ -6375,119 +6500,26 @@ addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre 
 currentPage = addPage("rturn", "VIRADA R")
 
 addSection("VIRADA DO R / M2 / HEAVY")
-addToggle("Ativar virada no R (opção própria)", function()
+addToggle("Ativar virada no R (op\195\167\195\163o pr\195\179pria)", function()
     return RTURN_ENABLED
 end, state.setRTurn)
-do
-    local row = new("Frame", {
-        BackgroundTransparency = 1,
-        Parent = currentPage.frame,
-    })
-    place(row, 84)
-    new("TextLabel", {
-        Position = UDim2.new(0, 0, 0, 0),
-        Size = UDim2.new(1, 0, 0, 16),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 12,
-        TextColor3 = THEME.text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "Presets por estilo (sem Awakened) — HIT_DELAY = windup do R",
-        Parent = row,
-    })
-    local styles = {
-        { key = "boxing", label = "Boxing", speed = 520, angle = 90, hitDelay = 0.442, returnEarly = 0.23, smooth = 45 },
-        { key = "karate", label = "Karate", speed = 520, angle = 90, hitDelay = 0.500, returnEarly = 0.23, smooth = 50 },
-        { key = "ali", label = "Ali", speed = 600, angle = 120, hitDelay = 0.542, returnEarly = 0.27, smooth = 45 },
-        { key = "taijutsu", label = "Taijutsu", speed = 580, angle = 120, hitDelay = 0.550, returnEarly = 0.27, smooth = 50 },
-        { key = "basic", label = "Basic", speed = 760, angle = 180, hitDelay = 0.617, returnEarly = 0.28, smooth = 40 },
-        { key = "kyokushin", label = "Kyokushin", speed = 720, angle = 180, hitDelay = 0.650, returnEarly = 0.305, smooth = 50 },
-    }
-    state.ui.rTurnStyles = {}
-    for i, st in ipairs(styles) do
-        local col = (i - 1) % 3
-        local rowIdx = math.floor((i - 1) / 3)
-        local btn = new("TextButton", {
-            Position = UDim2.new(col * 0.333, 0, 0, 20 + rowIdx * 30),
-            Size = UDim2.new(0.325, 0, 0, 26),
-            BackgroundColor3 = THEME.panel,
-            AutoButtonColor = true,
-            BorderSizePixel = 0,
-            Font = Enum.Font.GothamBold,
-            TextSize = 11,
-            TextColor3 = THEME.text,
-            Text = st.label,
-            Parent = row,
-        })
-        new("UICorner", { CornerRadius = UDim.new(0, 7) }).Parent = btn
-        new("UIStroke", { Color = THEME.stroke, Thickness = 1, Transparency = 0.5 }).Parent = btn
-        btn.MouseButton1Click:Connect(function()
-            TURN_SPEED = st.speed
-            SIDE_ANGLE = st.angle
-            HIT_DELAY = st.hitDelay
-            RETURN_EARLY = st.returnEarly
-            RTURN_SMOOTH = st.smooth
-            CONFIG.RTurnSpeed = st.speed
-            CONFIG.RTurnSideAngle = st.angle
-            CONFIG.RTurnHitDelay = st.hitDelay
-            CONFIG.RTurnReturnEarly = st.returnEarly
-            CONFIG.RTurnSmooth = st.smooth
-            CONFIG.RTurnStyle = st.key
-            CONFIG.RTurnPreset = st.key
-            if refreshUI then refreshUI() end
-        end)
-        state.ui.rTurnStyles[st.key] = btn
-    end
-    addRefresh(function()
-        for key, btn in pairs(state.ui.rTurnStyles or {}) do
-            local active = (CONFIG.RTurnStyle == key)
-            btn.BackgroundColor3 = active and THEME.accent or THEME.panel
-            btn.TextColor3 = active and THEME.onAccent or THEME.text
-        end
-    end)
-end
-addSlider("Graus para o lado (SIDE_ANGLE)", 0, 180, 5, 0, "°",
-    function() return SIDE_ANGLE end,
-    function(v)
-        SIDE_ANGLE = math.clamp(math.floor(v + 0.5), 0, 180)
-        CONFIG.RTurnSideAngle = SIDE_ANGLE
-        CONFIG.RTurnPreset = "custom"
-    end)
-addSegmented("Lado da virada", {
-    { label = "Esq", value = "esq" },
-    { label = "Dir", value = "dir" },
-}, function()
-    return CONFIG.RTurnSide or "dir"
-end, function(v)
-    CONFIG.RTurnSide = v
-end)
-addSlider("Velocidade do giro (TURN_SPEED, graus/s)", 0, 1440, 10, 0, " °/s",
-    function() return TURN_SPEED end,
+addSlider("Back Turn Speed", 100, 1440, 10, 0, " \194\176/s",
+    function() return math.floor((tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 780) + 0.5) end,
     function(v)
         TURN_SPEED = math.clamp(math.floor(v + 0.5), 0, 1440)
         CONFIG.RTurnSpeed = TURN_SPEED
-        CONFIG.RTurnPreset = "custom"
     end)
-addSlider("Tempo até o hit (HIT_DELAY, ms)", 100, 3000, 10, 0, " ms",
-    function() return math.floor((tonumber(HIT_DELAY) or 0.45) * 1000 + 0.5) end,
+addSlider("Turn Back Time", 20, 500, 5, 0, " ms",
+    function() return math.floor((tonumber(CONFIG.RTurnBackTimeMs) or 130) + 0.5) end,
     function(v)
-        HIT_DELAY = math.clamp(math.floor(v + 0.5), 100, 3000) / 1000
-        CONFIG.RTurnHitDelay = HIT_DELAY
-        CONFIG.RTurnPreset = "custom"
+        CONFIG.RTurnBackTimeMs = math.clamp(math.floor(v + 0.5), 20, 500)
     end)
-addSlider("Voltar antes do hit (RETURN_EARLY, ms)", 0, 1500, 10, 0, " ms",
-    function() return math.floor((tonumber(RETURN_EARLY) or 0.15) * 1000 + 0.5) end,
+addSlider("Back Turn Lead", 0, 500, 5, 0, " ms",
+    function() return math.floor((tonumber(CONFIG.RTurnLeadMs) or 100) + 0.5) end,
     function(v)
-        RETURN_EARLY = math.clamp(math.floor(v + 0.5), 0, 1500) / 1000
-        CONFIG.RTurnReturnEarly = RETURN_EARLY
-        CONFIG.RTurnPreset = "custom"
-    end)
-addSlider("Suavidade do giro (0 = seco, 100 = bem suave)", 0, 100, 1, 0, "%",
-    function() return RTURN_SMOOTH end,
-    function(v)
-        RTURN_SMOOTH = math.clamp(math.floor(v + 0.5), 0, 100)
-        CONFIG.RTurnSmooth = RTURN_SMOOTH
-        CONFIG.RTurnPreset = "custom"
+        local lead = math.clamp(math.floor(v + 0.5), 0, 500)
+        CONFIG.RTurnLeadMs = lead
+        RETURN_EARLY = lead / 1000
     end)
 state.ui.rTurnStatus = addInfo("", 24)
 addRefresh(function()
@@ -6495,8 +6527,8 @@ addRefresh(function()
         state.ui.rTurnStatus.Text = tostring(RTURN_ENABLED and "" or "(desligada) ") .. tostring(state.rTurn.getStatus())
     end
 end)
-addInfo("Ao apertar R, desliga o AutoRotate e gira o personagem (HRP) no eixo Y com velocidade máxima TURN_SPEED (graus/s, por frame com dt, nunca instantâneo): vira SIDE_ANGLE graus para o lado do inimigo mais próximo, espera HIT_DELAY - RETURN_EARLY segundos e volta a encarar o inimigo recalculando o ângulo todo frame até o hit; no fim religa o AutoRotate. Presets por estilo (sem Awakened): Boxing, Karate, Ali, Taijutsu, Basic e Kyokushin — cada um aplica SIDE_ANGLE, TURN_SPEED, HIT_DELAY (windup do R do estilo), RETURN_EARLY e Suavidade. Sliders ajustam fino e salvam no config.", 64)
--- ================= PÁGINA: AP BREAKER ==============================
+addInfo("Ao apertar R, o personagem vira de costas na velocidade Back Turn Speed, volta a encarar o inimigo em Turn Back Time e fica virado pra ele durante o Back Turn Lead antes do hit. O tempo do R \195\169 detectado pelo estilo equipado automaticamente.", 46)
+-- ================= PAGINA: AP BREAKER ==============================
 currentPage = addPage("breaker", "AP BREAKER")
 addSection("AP BREAKER")
 addToggle("AP Breaker (animações falsas M1)", function()
@@ -6682,9 +6714,11 @@ place(unloadBtn, 46)
 new("UICorner", { CornerRadius = UDim.new(0, 9) }).Parent = unloadBtn
 new("UIStroke", { Color = THEME.accent, Thickness = 1, Transparency = 0.25 }).Parent = unloadBtn
 unloadBtn.MouseButton1Click:Connect(function()
-    if unloadScript then
-        unloadScript()
-    end
+    state.runHome(function()
+        if unloadScript then
+            unloadScript()
+        end
+    end)
 end)
 addInfo("RightShift mostra/oculta toda a UI do CV Hub (inclusive o ícone).\nBotão \"–\" minimiza no ícone flutuante; arraste pela barra de título para mover.\nMobile: o menu se ajusta à tela; use a barra touch flutuante para ligar/desligar sem teclado.", 46)
 
@@ -6694,40 +6728,46 @@ selectPage("parry")
 local dragStart = nil
 
 titleBar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        if state.mobile then
-            state.mobile.moved = true
+    state.runHome(function()
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if state.mobile then
+                state.mobile.moved = true
+            end
+            dragStart = {
+                x = main.AbsolutePosition.X,
+                y = main.AbsolutePosition.Y,
+                px = input.Position.X,
+                py = input.Position.Y,
+            }
         end
-        dragStart = {
-            x = main.AbsolutePosition.X,
-            y = main.AbsolutePosition.Y,
-            px = input.Position.X,
-            py = input.Position.Y,
-        }
-    end
+    end)
 end)
 
 track(UserInputService.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch then
-        if activeSlider then
-            activeSlider(input.Position.X)
+    state.runHome(function()
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            if activeSlider then
+                activeSlider(input.Position.X)
+            end
+            if dragStart then
+                local dx = input.Position.X - dragStart.px
+                local dy = input.Position.Y - dragStart.py
+                main.Position = UDim2.new(0, dragStart.x + dx, 0, dragStart.y + dy)
+            end
         end
-        if dragStart then
-            local dx = input.Position.X - dragStart.px
-            local dy = input.Position.Y - dragStart.py
-            main.Position = UDim2.new(0, dragStart.x + dx, 0, dragStart.y + dy)
-        end
-    end
+    end)
 end))
 
 track(UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        activeSlider = nil
-        dragStart = nil
-    end
+    state.runHome(function()
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = nil
+            dragStart = nil
+        end
+    end)
 end))
 
 -- ------------------------- Minimizar / ocultar ---------------------
@@ -6783,45 +6823,57 @@ toggleMenu = function()
 end
 
 minBtn.MouseButton1Click:Connect(function()
-    minimizeToIcon()
+    state.runHome(function()
+        minimizeToIcon()
+    end)
 end)
 
 if state.ui and state.ui.closeBtn then
     state.ui.closeBtn.MouseButton1Click:Connect(function()
-        setMenuVisible(false)
+        state.runHome(function()
+            setMenuVisible(false)
+        end)
     end)
 end
 
 floatBtn.MouseButton1Click:Connect(function()
-    setMenuVisible(true)
+    state.runHome(function()
+        setMenuVisible(true)
+    end)
 end)
 
 do
     local start = nil
     floatBtn.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            start = {
-                x = floatBtn.AbsolutePosition.X,
-                y = floatBtn.AbsolutePosition.Y,
-                px = input.Position.X,
-                py = input.Position.Y,
-            }
-        end
+        state.runHome(function()
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                start = {
+                    x = floatBtn.AbsolutePosition.X,
+                    y = floatBtn.AbsolutePosition.Y,
+                    px = input.Position.X,
+                    py = input.Position.Y,
+                }
+            end
+        end)
     end)
     track(UserInputService.InputChanged:Connect(function(input)
-        if start and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local dx = input.Position.X - start.px
-            local dy = input.Position.Y - start.py
-            floatBtn.Position = UDim2.new(0, start.x + dx, 0, start.y + dy)
-        end
+        state.runHome(function()
+            if start and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+                local dx = input.Position.X - start.px
+                local dy = input.Position.Y - start.py
+                floatBtn.Position = UDim2.new(0, start.x + dx, 0, start.y + dy)
+            end
+        end)
     end))
     track(UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            start = nil
-        end
+        state.runHome(function()
+            if start and (input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch) then
+                start = nil
+            end
+        end)
     end))
 end
 
@@ -6864,16 +6916,19 @@ if UserInputService.TouchEnabled == true then
         setAPBreaker = setAPBreaker,
         setDsync = setDsync,
         setRTurn = state.setRTurn,
+        runHome = state.runHome,
     })
 end
 -- ------------------------- Refresh & estatísticas ------------------
 refreshUI = function()
+    local restoreHome = pushIdentity(state.homeIdentity or 8)
     for _, fn in ipairs(refreshers) do
         pcall(fn)
     end
     if refreshTabStyles then
-        refreshTabStyles()
+        pcall(refreshTabStyles)
     end
+    if restoreHome then restoreHome() end
 end
 
 task.spawn(function()
