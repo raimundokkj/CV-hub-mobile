@@ -3915,22 +3915,74 @@ state.rTurn = (function()
             styleKey = sk
         end
         local hitDelayR = nil
+        local firstHitR = nil
+        local nextGapR = nil
         if type(cvhubCritTimingFromConfig) == "function" then
-            local okW, w = pcall(cvhubCritTimingFromConfig, state, char, getStyleKey, getCombatConfig, getCombatUtils, safeRequirePath, ReplicatedStorage)
+            local okW, w, spdW, durW, listW = pcall(cvhubCritTimingFromConfig, state, char, getStyleKey, getCombatConfig, getCombatUtils, safeRequirePath, ReplicatedStorage)
             if okW and type(w) == "number" and w > 0 then
                 hitDelayR = w
+                if string.lower(tostring(styleKey or "")) == "boxing" then
+                    -- Boxe: o M2 tem mais de um toque. O retorno so comeca
+                    -- depois do primeiro hit real (evento M2Hit); aqui so
+                    -- estimamos o intervalo ate o proximo toque.
+                    local firstHit = w
+                    local gap = nil
+                    if type(listW) == "table" and #listW >= 2 then
+                        local second = tonumber(listW[2])
+                        if second and second > firstHit then
+                            gap = second - firstHit
+                        end
+                    end
+                    if not gap then
+                        -- Boxing V1 nao traz M2MultiHitDelays no config: o 2o
+                        -- toque cai ~1 hitbox delay escalado depois do 1o.
+                        local rawD = nil
+                        local CC = getCombatConfig and getCombatConfig() or nil
+                        if CC and type(CC.GetStyleM2HitboxDelay) == "function" then
+                            local okD, d = pcall(CC.GetStyleM2HitboxDelay, "boxing")
+                            if okD and type(d) == "number" and d > 0 then
+                                rawD = d
+                            end
+                        end
+                        gap = 0.442
+                        local spd = math.max(0.05, tonumber(spdW) or 1)
+                        if CC and type(CC.GetScaledHitboxDelay) == "function" then
+                            local okG, g = pcall(CC.GetScaledHitboxDelay, rawD or 0.43, spd)
+                            if okG and type(g) == "number" and g > 0 then
+                                gap = g
+                            elseif rawD then
+                                gap = rawD / spd
+                            end
+                        elseif rawD then
+                            gap = rawD / spd
+                        end
+                    end
+                    if type(gap) == "number" and gap > 0 then
+                        firstHitR = firstHit
+                        nextGapR = gap
+                        hitDelayR = firstHit + gap
+                    end
+                end
             end
         end
         if not hitDelayR then
             local styleDelays = { boxing = 0.442, karate = 0.500, ali = 0.542, taijutsu = 0.550, basic = 0.617, kyokushin = 0.650 }
             hitDelayR = styleDelays[styleKey] or math.max(0.02, tonumber(HIT_DELAY) or 0.45)
         end
+        local clampedHit = math.clamp(hitDelayR, 0.08, 3.0)
+        local clampedFirst = firstHitR and math.clamp(firstHitR, 0, clampedHit) or 0
+        local boxGap = firstHitR and (tonumber(nextGapR) or math.max(0, clampedHit - clampedFirst)) or 0
         local s = {
             char = char,
             hum = hum,
             pressAt = os.clock(),
             yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z),
-            hitDelay = math.clamp(hitDelayR, 0.08, 2.0),
+            hitDelay = clampedHit,
+            notBefore = clampedFirst,
+            firstEst = clampedFirst,
+            boxing = firstHitR ~= nil,
+            boxGap = boxGap,
+            hitSeen = false,
             enemy = nearestEnemy(char, hrp.Position),
         }
         hum.AutoRotate = false
@@ -3974,17 +4026,37 @@ state.rTurn = (function()
             end
             local enemyYaw = math.atan2(-to.X, -to.Z)
             local elapsed = os.clock() - cur.pressAt
+            local dirSign = (CONFIG.RTurnSide == "esq") and -1 or 1
+            local goal = enemyYaw + math.pi * dirSign
+            local turnSpeed = math.max(0, tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 780)
+            local waitingBoxHit = cur.boxing and not cur.hitSeen
+            if waitingBoxHit then
+                -- Boxe: fica virado de costas ate o primeiro hit real do M2
+                -- (evento M2Hit). Se o M2 nao acertar (whiff), solta depois.
+                local timeout = math.max(0.3, (tonumber(cur.firstEst) or 0.45) + 0.6)
+                if elapsed > timeout then
+                    finish()
+                    return
+                end
+            end
             local hitDelay = math.max(0.08, tonumber(cur.hitDelay) or tonumber(HIT_DELAY) or 0.45)
             local backTime = math.clamp((tonumber(CONFIG.RTurnBackTimeMs) or 130) / 1000, 0.02, 1.0)
             local lead = math.clamp((tonumber(CONFIG.RTurnLeadMs) or 100) / 1000, 0, math.max(0, hitDelay - 0.02))
-            local returnStart = math.max(0, hitDelay - lead - backTime)
-            local returnEnd = hitDelay - lead
-            if elapsed < returnStart then
+            local notBefore = math.clamp(tonumber(cur.notBefore) or 0, 0, hitDelay)
+            local returnEnd, returnStart
+            if waitingBoxHit then
+                returnEnd = hitDelay
+                returnStart = hitDelay
+            else
+                returnEnd = math.max(notBefore, hitDelay - lead)
+                returnStart = math.max(notBefore, returnEnd - backTime)
+                if returnStart > returnEnd then
+                    returnStart = returnEnd
+                end
+            end
+            if waitingBoxHit or elapsed < returnStart then
                 -- Fase 1: vira de costas (180 graus do inimigo) na velocidade Back Turn Speed.
-                local dirSign = (CONFIG.RTurnSide == "esq") and -1 or 1
-                local goal = enemyYaw + math.pi * dirSign
                 local diff = wrap(goal - cur.yaw)
-                local turnSpeed = math.max(0, tonumber(CONFIG.RTurnSpeed) or TURN_SPEED or 780)
                 local maxStep = math.rad(turnSpeed) * dt
                 if maxStep > 0 then
                     cur.yaw = cur.yaw + math.clamp(diff, -maxStep, maxStep)
@@ -4005,7 +4077,7 @@ state.rTurn = (function()
             if cur.hum.AutoRotate == true then
                 cur.hum.AutoRotate = false
             end
-            if elapsed >= hitDelay then
+            if (not waitingBoxHit) and elapsed >= hitDelay then
                 finish()
             end
         end)
@@ -4045,6 +4117,38 @@ state.rTurn = (function()
         start = start,
         isActive = function()
             return active ~= nil
+        end,
+        -- Alinha o timing do boxe ao primeiro hit real do M2 local (evento M2Hit).
+        noteSelfHit = function(attackerName, victimName)
+            local s = active
+            if not s or not s.boxing then
+                return
+            end
+            local myName = LocalPlayer.Name
+            if attackerName ~= myName and attackerName ~= (s.char and s.char.Name) then
+                return
+            end
+            local nowAt = os.clock() - s.pressAt
+            if not s.hitSeen then
+                if nowAt < 0.03 then
+                    return
+                end
+                local gap = tonumber(s.boxGap) or 0.442
+                if gap <= 0 then
+                    gap = 0.442
+                end
+                s.hitSeen = true
+                s.firstHitAt = nowAt
+                s.notBefore = nowAt
+                s.hitDelay = nowAt + gap
+                s.boxGap = gap
+            else
+                -- Segundo toque real: encerra a virada junto com o fim do golpe.
+                local first = tonumber(s.firstHitAt) or nowAt
+                if nowAt > first + 0.02 and nowAt < (tonumber(s.hitDelay) or nowAt) then
+                    s.hitDelay = nowAt
+                end
+            end
         end,
         getStatus = function()
             return statusText
@@ -4451,6 +4555,12 @@ local function onNetEvent(eventName, ...)
     elseif eventName == "StyleCritWindup" then
         local name, preSpeed, postSpeed, remapClip = ...
         handleCritWindup(name, preSpeed, postSpeed, remapClip)
+
+    elseif eventName == "M2Hit" or eventName == "M2Blocked" or eventName == "M2GuardBroken" then
+        local attackerName, victimName = ...
+        if state.rTurn and type(state.rTurn.noteSelfHit) == "function" then
+            state.rTurn.noteSelfHit(attackerName, victimName)
+        end
 
     elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
         local attackerName, victimName = ...
@@ -6527,7 +6637,7 @@ addRefresh(function()
         state.ui.rTurnStatus.Text = tostring(RTURN_ENABLED and "" or "(desligada) ") .. tostring(state.rTurn.getStatus())
     end
 end)
-addInfo("Ao apertar R, o personagem vira de costas na velocidade Back Turn Speed, volta a encarar o inimigo em Turn Back Time e fica virado pra ele durante o Back Turn Lead antes do hit. O tempo do R \195\169 detectado pelo estilo equipado automaticamente.", 46)
+addInfo("Ao apertar R, o personagem vira de costas na velocidade Back Turn Speed, volta a encarar o inimigo em Turn Back Time e fica virado pra ele durante o Back Turn Lead antes do hit. No boxe, ele fica de costas ate o primeiro hit real do M2; so depois disso volta a encarar o inimigo (Turn Back Time) e termina antes do proximo toque. O tempo do R e detectado pelo estilo equipado automaticamente.", 46)
 -- ================= PAGINA: AP BREAKER ==============================
 currentPage = addPage("breaker", "AP BREAKER")
 addSection("AP BREAKER")
