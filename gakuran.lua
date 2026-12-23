@@ -773,7 +773,7 @@ local function cvhubBindFromInput(input)
     return nil
 end
 
-local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowServer, getCombatConfig, getCombatUtils)
+local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowServer, getCombatConfig, getCombatUtils, facingDot)
     if not attacker or not localChar then
         return true, "sem alvo"
     end
@@ -891,7 +891,8 @@ local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowSe
     if distFlat > 1e-3 and lookFlat.Magnitude > 1e-3 then
         local dot = lookFlat.Unit:Dot(lFlat.Unit)
         local reach = forwardOffset + (boxSize.Z * 0.5) + math.min(stepStuds, 8) + 4.5
-        if dot >= 0.2 and distFlat <= reach then
+        local coneDot = (type(facingDot) == "number" and facingDot >= 0) and facingDot or 0.2
+        if dot >= coneDot and distFlat <= reach then
             return true, "cone"
         end
     end
@@ -1990,6 +1991,7 @@ local CONFIG = {
 
     -- ----- AUTO PARRY -----
     OnlyFacingMe = false,      -- só levanta o parry quando o hit do M1 for realmente pegar em mim (atacante virado pra mim / dentro do hitbox)
+    FacingStrictness = 0,      -- 0..100%: 0 = desligado (parry em qualquer direcao); >0 = so da parry se o atacante estiver virado pra voce (quanto maior, mais estrito)
     ParryM1   = true,          -- parar M1 dos inimigos
     ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
     ParryRange = 26,           -- distância máx. (studs) para considerar o inimigo
@@ -4166,6 +4168,48 @@ state.rTurn = (function()
 end)()
 
 -- ===================== DETECÇÃO DE GOLPES ==========================
+-- Facing Strictness (0..100%): 0 = desligado. Acima de 0, o Auto Parry so
+-- levanta o Block se o atacante estiver virado pra voce no momento do golpe.
+-- Mapeamento: strictness 50 => dot >= 0.50 (~60 graus), 100 => ~2.5 graus.
+local function cvhubFacingStrictCheck(attacker, localChar)
+    local strict = tonumber(CONFIG.FacingStrictness) or 0
+    if strict <= 0 then
+        return true, "off"
+    end
+    if not attacker or not localChar then
+        return true, "sem alvo"
+    end
+    local ok, dot = pcall(function()
+        local aRoot = attacker:FindFirstChild("HumanoidRootPart")
+        local lRoot = localChar:FindFirstChild("HumanoidRootPart")
+        if not aRoot or not lRoot then
+            return nil
+        end
+        local dx = lRoot.Position.X - aRoot.Position.X
+        local dz = lRoot.Position.Z - aRoot.Position.Z
+        local flatDist = math.sqrt(dx * dx + dz * dz)
+        if flatDist < 1e-3 then
+            return 1
+        end
+        local look = aRoot.CFrame.LookVector
+        local lx = look.X
+        local lz = look.Z
+        local lookFlat = math.sqrt(lx * lx + lz * lz)
+        if lookFlat < 1e-3 then
+            return 1
+        end
+        return ((lx / lookFlat) * (dx / flatDist)) + ((lz / lookFlat) * (dz / flatDist))
+    end)
+    if not ok or type(dot) ~= "number" then
+        return true, "sem geometria"
+    end
+    local need = math.clamp(strict / 100, 0, 0.999)
+    if dot >= need then
+        return true, string.format("dot=%.2f", dot)
+    end
+    return false, string.format("dot=%.2f < %.2f", dot, need)
+end
+
 local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
     if not CONFIG.AutoParry or not CONFIG.ParryM1 then
         return
@@ -4736,10 +4780,14 @@ local function onHeartbeat()
                     end
                 end
             end
+            local facingStrictDot = nil
+            if (tonumber(CONFIG.FacingStrictness) or 0) > 0 then
+                facingStrictDot = math.clamp(CONFIG.FacingStrictness / 100, 0, 0.999)
+            end
             if inRange and CONFIG.OnlyFacingMe and cur.kind == "M1" and cur.src then
                 local willHit, whyHit = cvhubM1WouldHit(
                     cur.src, char, getStyleKey(cur.src), cur.combo,
-                    cur.t, now, getCombatConfig, getCombatUtils
+                    cur.t, now, getCombatConfig, getCombatUtils, facingStrictDot
                 )
                 if not willHit then
                     inRange = false
@@ -4748,6 +4796,18 @@ local function onHeartbeat()
                         "ONLYFACINGME M1 cancel src=%s combo=%s style=%s reason=%s hitIn=%.3f",
                         cur.src.Name, tostring(cur.combo), tostring(getStyleKey(cur.src)),
                         tostring(whyHit), cur.t - now
+                    ))
+                end
+            end
+            if inRange and cur.src then
+                local facingOk, facingWhy = cvhubFacingStrictCheck(cur.src, char)
+                if not facingOk then
+                    inRange = false
+                    cancelReason = "Facing Strictness: " .. tostring(facingWhy)
+                    cvhubDiag(state, CONFIG.Debug, string.format(
+                        "FACINGSTRICT cancel src=%s kind=%s style=%s %s hitIn=%.3f",
+                        cur.src.Name, tostring(cur.kind), tostring(getStyleKey(cur.src)),
+                        tostring(facingWhy), cur.t - now
                     ))
                 end
             end
@@ -6539,6 +6599,10 @@ addToggle("Only Facing Me (só dá parry se o hit for pegar em mim)", function()
 end, function(v)
     CONFIG.OnlyFacingMe = v and true or false
 end)
+addSlider("Facing Strictness", 0, 100, 1, 0, "%",
+    function() return CONFIG.FacingStrictness or 0 end,
+    function(v) CONFIG.FacingStrictness = math.clamp(math.floor(v + 0.5), 0, 100) end)
+addInfo("Facing Strictness: 0% = desligado (da parry em qualquer direcao, padrao). Acima de 0%, o Auto Parry (M1 e Crit/M2) so levanta o Block se o atacante estiver virado pra voce na hora do golpe: 50% = ate ~60 graus de desvio, 75% = ate ~41 graus, 100% = quase reto em voce (~2,5 graus). Vale junto com o Only Facing Me.", 34)
 addSlider("Antecedência do Block (lead)", 0, 120, 1, 0, " ms",
     function() return CONFIG.ParryLeadMs end,
     function(v) CONFIG.ParryLeadMs = math.floor(v + 0.5) end)
