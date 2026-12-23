@@ -1,3 +1,13 @@
+-- ============================================================================
+-- CV Hub — arquivo gerado automaticamente por build.py
+-- NÃO EDITE ESTE ARQUIVO DIRETAMENTE: altere os módulos em src/ e rode:
+--     python build.py
+-- ============================================================================
+
+-- ============================================================================
+-- [01/52] src/00_header.lua
+-- Cabeçalho de documentação do script (visão geral, FOV, detecção e teclas).
+-- ============================================================================
 --[[
 =====================================================================
   (Gakuran) — AUTO PARRY + AUTO COUNTER  (client-side, "safe" mode)
@@ -59,6 +69,10 @@
 =====================================================================
 ]]
 
+-- ============================================================================
+-- [02/52] src/core/rturn_settings.lua
+-- Tuneis globais da virada do R (TURN_SPEED, SIDE_ANGLE, HIT_DELAY, RETURN_EARLY).
+-- ============================================================================
 -- ===================== VIRADA DO R (TUNEIS) =========================
 -- Ao apertar R: AutoRotate=false, gira o HRP no eixo Y até o alvo com
 -- velocidade máxima TURN_SPEED (graus/s, aplicada por frame com dt no
@@ -73,6 +87,10 @@ HIT_DELAY = 0.45      -- fallback do tempo ate o hit (o estilo e detectado sozin
 RETURN_EARLY = 0.10   -- Back Turn Lead (segundos antes do hit)
 RTURN_SMOOTH = 0      -- legado (volta completa dentro do Turn Back Time)
 
+-- ============================================================================
+-- [03/52] src/ui/mobile_layout.lua
+-- Layout responsivo/touch do menu (escala, posição e tamanho da janela).
+-- ============================================================================
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
 local function cvhubInitMenuLayout(deps)
@@ -128,6 +146,10 @@ local function cvhubInitMenuLayout(deps)
     return m
 end
 
+-- ============================================================================
+-- [04/52] src/ui/mobile_bar.lua
+-- Barra rápida de controles mobile (TUDO / PARRY / COUNTER / APB / DSYNC).
+-- ============================================================================
 local function cvhubSetupMobile(deps)
     local state = deps.state
     local config = deps.config
@@ -354,6 +376,10 @@ local function cvhubSetupMobile(deps)
     refresh()
 end
 
+-- ============================================================================
+-- [05/52] src/combat/crit_timing.lua
+-- Timing do crit (M2): CombatConfig, StyleCritWindup e resolução do windup.
+-- ============================================================================
 -- ===================== TIMING DO CRIT (M2) ==========================
 -- O evento StyleCritWindup carrega os mesmos tres numeros usados pelo
 -- CritCinematicFx.Windup do jogo: (preSpeed, postSpeed, clipThreshold).
@@ -635,6 +661,10 @@ local function cvhubCritResolveTiming(state, model, getStyleKey, getCombatConfig
     return w, spd, math.clamp(dur, 0.05, 0.65), "fallback", { w }
 end
 
+-- ============================================================================
+-- [06/52] src/combat/crit_latency.lua
+-- Calibração de latência, lead de input e diagnóstico interno.
+-- ============================================================================
 -- Calibra a latencia de ida (servidor -> cliente) usando o serverStart que vem
 -- no M1Windup. Isso evita depender de GetNetworkPing ser ida ou ida+volta.
 local function cvhubRecordLatency(state, serverStart, nowServer)
@@ -718,6 +748,10 @@ local function cvhubDiag(state, enabled, msg)
     pcall(writefile, "CVHub_debug_log.txt", table.concat(buf, "\n") .. "\n")
 end
 
+-- ============================================================================
+-- [07/52] src/combat/input_binds.lua
+-- Resolução e comparação de binds (teclas e botões do mouse).
+-- ============================================================================
 local function cvhubResolveBind(v)
     if typeof(v) == "EnumItem" then
         return v
@@ -773,6 +807,10 @@ local function cvhubBindFromInput(input)
     return nil
 end
 
+-- ============================================================================
+-- [08/52] src/combat/m1_prediction.lua
+-- Previsão se o M1 do inimigo vai acertar (range, FOV, facing etc.).
+-- ============================================================================
 local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowServer, getCombatConfig, getCombatUtils, facingDot)
     if not attacker or not localChar then
         return true, "sem alvo"
@@ -899,6 +937,10 @@ local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowSe
     return false, string.format("fora dx=%.2f dy=%.2f dz=%.2f", p.X, p.Y, p.Z)
 end
 
+-- ============================================================================
+-- [09/52] src/features/esp.lua
+-- ESP/HUD: vida, estilo e cooldown do M2/R dos jogadores + HUD próprio.
+-- ============================================================================
 -- ============================================================================
 -- ESP / HUD (vida, estilo e cooldown do M2/R) — fora do CVHubMain p/ locals
 -- ============================================================================
@@ -1415,6 +1457,10 @@ local function cvhubSafeInitESP(deps)
     return nil
 end
 
+-- ============================================================================
+-- [10/52] src/ui/load_error.lua
+-- Limpeza de avisos antigos de erro de carregamento na tela.
+-- ============================================================================
 -- Remove o aviso antigo "CV Hub erro ao carregar" (inclusive de uma execução
 -- anterior que falhou durante o carregamento do jogo e ficou preso na tela).
 local function cvhubClearLoadErrorUi()
@@ -1445,6 +1491,10 @@ local function cvhubClearLoadErrorUi()
     end
 end
 
+-- ============================================================================
+-- [11/52] src/ui/photo_icon.lua
+-- Ícone/foto embutida em base64 e aplicação via EditableImage.
+-- ============================================================================
 -- Icone do CV Hub: foto embutida em base64 (RGBA 96x96) desenhada com
 -- EditableImage (API nativa do Roblox, funciona sem upload/host externo).
 -- Se o jogo/executor nao suportar, mantem o texto "CV" de fallback.
@@ -1943,6 +1993,10 @@ zv/Pz8//zMzM/8vLy//R0dH/xsbG/729vf/Hx8f/ysrK/8HBwf+1tbX/srKy/0VFRf9GRkb/
     return true
 end
 
+-- ============================================================================
+-- [12/52] src/main/entry.lua
+-- Abertura de CVHubMain e limpeza de uma instância anterior.
+-- ============================================================================
 local function CVHubMain()
 local ENV = (getgenv and getgenv()) or _G
 if ENV.GakuranAutoCombat and typeof(ENV.GakuranAutoCombat.Destroy) == "function" then
@@ -1950,6 +2004,10 @@ if ENV.GakuranAutoCombat and typeof(ENV.GakuranAutoCombat.Destroy) == "function"
 end
 pcall(cvhubClearLoadErrorUi)
 
+-- ============================================================================
+-- [13/52] src/core/config.lua
+-- Tabela CONFIG com todas as opções padrão do script.
+-- ============================================================================
 -- ============================ CONFIG ===============================
 local CONFIG = {
     -- Toggles iniciais
@@ -2067,6 +2125,10 @@ local CONFIG = {
     Debug = true,              -- logs internos (memória) - NUNCA imprime no console do Roblox
 }
 
+-- ============================================================================
+-- [14/52] src/core/config_io.lua
+-- Auto-save/auto-load do CONFIG em CVHub_config.lua.
+-- ============================================================================
 -- ===================== CONFIG AUTO-SAVE (arquivo) ==================
 -- Salva o CONFIG em um arquivo no workspace do executor (CVHub_config.lua)
 -- e carrega automaticamente na próxima injeção, para não precisar configurar
@@ -2281,6 +2343,10 @@ task.spawn(function()
     end
 end)
 
+-- ============================================================================
+-- [15/52] src/core/services.lua
+-- Serviços do Roblox, identidade de thread e buffer de logs.
+-- ============================================================================
 -- ============================ SERVICES =============================
 local Players          = game:GetService("Players")
 local RunService       = game:GetService("RunService")
@@ -2378,6 +2444,10 @@ end
 local debugLogBuffer = {}
 local DEBUG_LOG_MAX = 60
 
+-- ============================================================================
+-- [16/52] src/core/dev_console.lua
+-- Bloqueio do console do Roblox (F9) e função log().
+-- ============================================================================
 -- ================= BLOQUEIO DO CONSOLE DO ROBLOX (F9) ==============
 -- Os erros vermelhos de MaterialService/PBR são do próprio jogo e não da
 -- para apagar do log do engine; o jeito é manter o Developer Console do
@@ -2416,6 +2486,10 @@ local function log(...)
     end
 end
 
+-- ============================================================================
+-- [17/52] src/core/game_modules.lua
+-- Require seguro dos módulos do jogo (Block, M2, CombatConfig etc.).
+-- ============================================================================
 -- ======================= MÓDULOS DO JOGO ===========================
 local CombatBase = ReplicatedStorage:WaitForChild("CombatSystemClient")
     :WaitForChild("Combat")
@@ -2523,11 +2597,19 @@ local function getCombatUtils()
     return CombatUtilsCache or nil
 end
 
+-- ============================================================================
+-- [18/52] src/core/network.lua
+-- Canais de rede/broadcast do jogo (CombatBroadcastURE etc.).
+-- ============================================================================
 -- ===================== CANAIS DE BROADCAST =========================
 local Network = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Network")
 local BroadcastURE = Network:WaitForChild("CombatBroadcastURE")       -- UnreliableRemoteEvent
 local ClientRemote = Network:WaitForChild("CombatClientRemoteEvent") -- RemoteEvent
 
+-- ============================================================================
+-- [19/52] src/core/state.lua
+-- Estado compartilhado, lista de conexões e utilitário track().
+-- ============================================================================
 -- ============================ ESTADO ===============================
 local state = {
     hits = {},                -- { t = hitServerTime, tail = s, kind = "M1"|"Crit", src = model, fallback = bool }
@@ -2591,6 +2673,10 @@ local function track(conn)
     return conn
 end
 
+-- ============================================================================
+-- [20/52] src/core/helpers.lua
+-- Helpers gerais: serverNow, ping, personagem, HRP, distância e msToSec.
+-- ============================================================================
 -- ============================ HELPERS ==============================
 local function serverNow()
     return Workspace:GetServerTimeNow()
@@ -2651,6 +2737,10 @@ local function msToSec(ms)
     return math.max(0, (tonumber(ms) or 0) / 1000)
 end
 
+-- ============================================================================
+-- [21/52] src/combat/anim_timing.lua
+-- Helpers de animação/timing do M1 (estilo, attack speed, windup, combo).
+-- ============================================================================
 -- ==================== HELPERS DE ANIMAÇÃO / TIMING M1 ===============
 local M1_ANIM_NAMES = { "1stM1", "2ndM1", "3rdM1", "4thM1" }
 local APB_ANIM_NAMES = { "1stM1" } -- AP Breaker usa somente o 1stM1
@@ -2725,6 +2815,10 @@ local function getM1ComboFromAnimation(model, animationId)
     return nil
 end
 
+-- ============================================================================
+-- [22/52] src/features/fov.lua
+-- Cálculo de FOV/câmera (getFovFrame, isInFOV) e validação de personagens.
+-- ============================================================================
 -- ============================ FOV (VISÃO) ==========================
 -- Origem = posição do jogador; direção "para frente" no plano horizontal =
 -- direção da câmera (fallback: direção do personagem).
@@ -2818,6 +2912,10 @@ local function canUseCombat(char)
     return true
 end
 
+-- ============================================================================
+-- [23/52] src/features/lok_speed.lua
+-- Lok Speed: puxa a câmera para o atacante fora do FOV do Parry.
+-- ============================================================================
 -- ===================== LOK SPEED (CÂMERA NO FOV DO PARRY) ============
 -- Só puxa a câmera quando um inimigo está PRESTES A BATER (telegrafo de
 -- M1Windup / StyleCritWindup / fallback do crit) e ele está FORA do FOV do
@@ -2988,6 +3086,10 @@ state.lokSpeed = (function()
     }
 end)()
 
+-- ============================================================================
+-- [24/52] src/features/lok_speed_blatant.lua
+-- Lok Speed Blatante: gira o personagem para o atacante fora do FOV.
+-- ============================================================================
 -- ===================== LOK SPEED BLATANTE (GIRA O PERSONAGEM) ========
 -- Na hora do hit (quando o Auto Parry prensa o Block), se o agressor
 -- estiver FORA do FOV do Auto Parry, gira o PERSONAGEM (HRP) na direção
@@ -3108,6 +3210,10 @@ state.blatantTurn = (function()
     return { start = start, stop = stop }
 end)()
 
+-- ============================================================================
+-- [25/52] src/combat/parry.lua
+-- Block/Auto Parry: releaseBlock, pressBlock e fila de hits (addHit).
+-- ============================================================================
 -- ========================= BLOCK (PARRY) ===========================
 local function releaseBlock(reason)
     if not state.heldBlock then
@@ -3228,6 +3334,10 @@ local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
     }
 end
 
+-- ============================================================================
+-- [26/52] src/combat/counter.lua
+-- Auto Counter: agenda o M2 e envia input real/módulo do jogo.
+-- ============================================================================
 -- ========================= AUTO COUNTER ============================
 local function getCounterDelaySeconds()
     return math.max(0, (tonumber(CONFIG.CounterDelayMs) or 0) / 1000)
@@ -3370,6 +3480,10 @@ local function callM2Module()
     return true
 end
 
+-- ============================================================================
+-- [27/52] src/combat/ap_breaker.lua
+-- AP Breaker: animações falsas de M1 para enganar o parry inimigo.
+-- ============================================================================
 local fakeAnimTracks = setmetatable({}, { __mode = "k" })
 
 local function stopAPBreaker()
@@ -3489,6 +3603,10 @@ local function updateAPBreaker()
     end
 end
 
+-- ============================================================================
+-- [28/52] src/features/dsync.lua
+-- DSync: hook de CFrame/HumanoidRootPart para dessincronizar a posição.
+-- ============================================================================
 -- ========================= DSYNC (DESSINCRONIZAÇÃO) ================
 -- Os oponentes veem você parado/lagado na posição antiga enquanto no seu
 -- cliente você continua andando/batendo. Usa hook no __index de CFrame do
@@ -3617,6 +3735,10 @@ task.spawn(function()
     end
 end)
 
+-- ============================================================================
+-- [29/52] src/combat/counter_exec.lua
+-- Execução/verificação da tentativa de counter (estimar, disparar, verificar).
+-- ============================================================================
 local function estimateCounterHitAt(char, pressAt)
     local wind = nil
     local ok, w = pcall(
@@ -3807,6 +3929,10 @@ local function tryFireCounter()
     log(string.format("AUTO COUNTER tentativa %d via %s", state.counterAttempts, how))
 end
 
+-- ============================================================================
+-- [30/52] src/features/rturn.lua
+-- Virada do R: controla a rotação do personagem e o timing por estilo.
+-- ============================================================================
 -- ===================== VIRADA DO R (SÓ O PERSONAGEM) ================
 -- Estilo LocalScript: ao apertar R, desliga Humanoid.AutoRotate e gira o
 -- HumanoidRootPart no eixo Y com velocidade máxima TURN_SPEED (graus/s,
@@ -4167,6 +4293,10 @@ state.rTurn = (function()
     }
 end)()
 
+-- ============================================================================
+-- [31/52] src/combat/detection.lua
+-- Detecção de golpes (M1Windup, StyleCritWindup, animações e atributos).
+-- ============================================================================
 -- ===================== DETECÇÃO DE GOLPES ==========================
 -- Facing Strictness (0..100%): 0 = desligado. Acima de 0, o Auto Parry so
 -- levanta o Block se o atacante estiver virado pra voce no momento do golpe.
@@ -4560,6 +4690,10 @@ local function watchCharacter(model)
     pcall(hookCharacterAnimations, model)
 end
 
+-- ============================================================================
+-- [32/52] src/combat/network_events.lua
+-- Handlers de eventos de rede (perfect block, broadcasts).
+-- ============================================================================
 -- ====================== EVENTOS DE REDE ============================
 local function onPerfectBlocked(attackerName, victimName)
     cvhubDiag(state, CONFIG.Debug, string.format(
@@ -4626,6 +4760,10 @@ track(ClientRemote.OnClientEvent:Connect(function(...)
     pcall(onNetEvent, ...)
 end))
 
+-- ============================================================================
+-- [33/52] src/combat/main_loop.lua
+-- Loop principal (Heartbeat): expira hits, solta block, agenda counter etc.
+-- ============================================================================
 -- ====================== LOOP PRINCIPAL =============================
 local function onHeartbeat()
     local now = serverNow()
@@ -4846,6 +4984,10 @@ track(RunService.Heartbeat:Connect(function()
     pcall(onHeartbeat)
 end))
 
+-- ============================================================================
+-- [34/52] src/features/range_indicator.lua
+-- Indicadores visuais de range e FOV no chão (discos e cones).
+-- ============================================================================
 -- ================== SISTEMA DE RANGE / FOV (VISUAL) =================
 -- Criados só no cliente (não replicam pro servidor/outros jogadores):
 --   disco/anel vermelho = alcance do Auto Parry
@@ -5070,6 +5212,10 @@ track(RunService.Heartbeat:Connect(function()
     pcall(updateRangeIndicator)
 end))
 
+-- ============================================================================
+-- [35/52] src/features/character_watch.lua
+-- Observação de personagens/jogadores (hooks de animação, atributos e reset).
+-- ============================================================================
 -- ==================== WATCH DE PERSONAGENS =========================
 local function watchPlayer(plr)
     if plr == LocalPlayer then
@@ -5127,6 +5273,10 @@ track(LocalPlayer.CharacterAdded:Connect(function()
     state.dsyncPrevLook = nil
 end))
 
+-- ============================================================================
+-- [36/52] src/core/controls.lua
+-- Setters de estado dos toggles (AutoParry, AutoCounter, DSync etc.).
+-- ============================================================================
 -- ====================== CONTROLES (estado) =========================
 local refreshUI = nil   -- atribuída pelo menu (UI) mais abaixo
 local toggleMenu = nil  -- atribuída pelo menu (UI) mais abaixo
@@ -5248,6 +5398,10 @@ state.setRTurn = function(v)
     end
 end
 
+-- ============================================================================
+-- [37/52] src/core/keys.lua
+-- Teclas globais (F6/F7/F8/F10/F11, RightShift, captura de teclas).
+-- ============================================================================
 -- ========================= TECLAS ==================================
 local function resolveKey(v)
     return cvhubResolveBind(v)
@@ -5424,6 +5578,10 @@ track(UserInputService.InputEnded:Connect(function(input)
     end)
 end))
 
+-- ============================================================================
+-- [38/52] src/ui/menu_theme.lua
+-- Tema do menu: THEME, applyTheme, getGuiParent e construtor new().
+-- ============================================================================
 -- ============================ MENU (UI) ============================
 -- Nome do menu: CV Hub
 local THEME = {
@@ -5579,6 +5737,10 @@ do
     end
 end
 
+-- ============================================================================
+-- [39/52] src/ui/menu_layout.lua
+-- Estrutura visual: janela, fundo, cabeçalho, banner, páginas, sidebar, resumo e rodapé.
+-- ============================================================================
 main = new("Frame", {
     Name = "Main",
     Size = UDim2.new(0, 660, 0, 540),
@@ -6070,6 +6232,11 @@ do
     })
     state.ui.footR = fr
 end
+
+-- ============================================================================
+-- [40/52] src/ui/menu_widgets.lua
+-- Componentes reutilizáveis: section, info, toggle, slider, keybind e segmented.
+-- ============================================================================
 local function place(row, h)
     row.Size = UDim2.new(1, -20, 0, h)
     row.Position = UDim2.new(0, 10, 0, currentPage.cursor)
@@ -6436,6 +6603,10 @@ local function addSegmented(text, options, getter, setter)
     return row
 end
 
+-- ============================================================================
+-- [41/52] src/ui/menu_custom.lua
+-- Helpers de customização do tema (cores RGB, presets e prévia).
+-- ============================================================================
 -- ================= HELPERS DE CUSTOMIZAÇÃO (CUSTOM) ================
 local COLOR_PRESETS = {
     { name = "Vermelho", accent = Color3.fromRGB(255, 86, 86), bg = Color3.fromRGB(15, 17, 23), panel = Color3.fromRGB(26, 30, 41), grad = Color3.fromRGB(45, 15, 38) },
@@ -6578,6 +6749,10 @@ local function addThemePreview()
     return row
 end
 
+-- ============================================================================
+-- [42/52] src/ui/pages_parry.lua
+-- Página PARRY (Auto Parry, FOV, range, miss chance, facing, Lok Speed).
+-- ============================================================================
 -- ================= PÁGINA: AUTO PARRY ==============================
 currentPage = addPage("parry", "PARRY")
 addSection("AUTO PARRY")
@@ -6644,6 +6819,10 @@ addSlider("Miss chance do Auto Parry (%)", 0, 100, 1, 0, "%",
 
 addInfo("Only Facing Me (opcional, padrão OFF): só levanta o Block quando o M1 vai realmente acertar em você (atacante virado pra você / dentro do hitbox). Desligado = dá parry em tudo. Miss chance: 0% = rage (dá parry em todo golpe, padrão); valores maiores = chance de ignorar um golpe para parecer mais legit (100% = nunca dá parry).\nTecla/modo do parry ficam em SETTINGS. Ative \"Mostrar FOV em cone no chão\" para ver o ângulo do FOV enquanto ajusta.", 42)
 
+-- ============================================================================
+-- [43/52] src/ui/pages_counter.lua
+-- Página COUNTER (Auto Counter, delay, FOV, range e teclas).
+-- ============================================================================
 -- ================= PÁGINA: AUTO COUNTER ============================
 currentPage = addPage("counter", "COUNTER")
 addSection("AUTO COUNTER")
@@ -6670,6 +6849,10 @@ addSlider("Intervalo mínimo entre M2", 100, 3000, 1, 0, " ms",
 
 addInfo("Todos os tempos são em ms (passo de 1 ms). O delay é aplicado sempre que um novo crit inimigo é detectado.", 26)
 
+-- ============================================================================
+-- [44/52] src/ui/pages_rturn.lua
+-- Página VIRADA R (velocidade, tempo de volta e lead).
+-- ============================================================================
 -- ================= PÁGINA: VIRADA DO R ============================
 currentPage = addPage("rturn", "VIRADA R")
 
@@ -6702,6 +6885,11 @@ addRefresh(function()
     end
 end)
 addInfo("Ao apertar R, o personagem vira de costas na velocidade Back Turn Speed, volta a encarar o inimigo em Turn Back Time e fica virado pra ele durante o Back Turn Lead antes do hit. No boxe, ele fica de costas ate o primeiro hit real do M2; so depois disso volta a encarar o inimigo (Turn Back Time) e termina antes do proximo toque. O tempo do R e detectado pelo estilo equipado automaticamente.", 46)
+
+-- ============================================================================
+-- [45/52] src/ui/pages_breaker.lua
+-- Página AP BREAKER (toggle, intervalo e status).
+-- ============================================================================
 -- ================= PAGINA: AP BREAKER ==============================
 currentPage = addPage("breaker", "AP BREAKER")
 addSection("AP BREAKER")
@@ -6728,6 +6916,10 @@ end
 addRefresh(refreshAPBStatus)
 addInfo("Somente animações falsas: carrega e toca apenas a animação 1stM1 do jogo no nosso Animator (parando e tocando de novo a cada intervalo), sem chamar M1, sem remotes de combate, sem hitbox, dano ou passos. As animações do personagem replicam para os inimigos, e o Auto Parry deles (que escuta as animações — o nosso também) reage. Tecla padrão: F10 (configure em SETTINGS → KEYBINDS).", 62)
 
+-- ============================================================================
+-- [46/52] src/ui/pages_custom.lua
+-- Página CUSTOM (presets, prévia e cores RGB do tema).
+-- ============================================================================
 -- ================= PÁGINA: CUSTOM (TEMA DO MENU) ====================
 currentPage = addPage("custom", "CUSTOM")
 addSection("CUSTOM • PRESETS")
@@ -6760,6 +6952,10 @@ addSlider("Transparência do fundo", 0.00, 0.60, 0.01, 2, "",
         applyTheme()
     end)
 
+-- ============================================================================
+-- [47/52] src/ui/pages_settings.lua
+-- Página SETTINGS (keybinds, auto save, mobile, debug e unload).
+-- ============================================================================
 -- ================= PÁGINA: SETTINGS ================================
 currentPage = addPage("settings", "SETTINGS")
 addSection("KEYBINDS")
@@ -6898,6 +7094,10 @@ addInfo("RightShift mostra/oculta toda a UI do CV Hub (inclusive o ícone).\nBot
 
 selectPage("parry")
 
+-- ============================================================================
+-- [48/52] src/ui/window.lua
+-- Interação da janela: arrastar, minimizar/ocultar e botão flutuante.
+-- ============================================================================
 -- ------------------------- Janela: arrastar -----------------------
 local dragStart = nil
 
@@ -7065,6 +7265,10 @@ state.esp = cvhubSafeInitESP({
     track = track,
 })
 
+-- ============================================================================
+-- [49/52] src/ui/mobile_responsive.lua
+-- Inicialização do layout mobile e da barra de controles touch.
+-- ============================================================================
 -- ===================== MOBILE / RESPONSIVO =========================
 cvhubInitMenuLayout({
     state = state,
@@ -7093,6 +7297,11 @@ if UserInputService.TouchEnabled == true then
         runHome = state.runHome,
     })
 end
+
+-- ============================================================================
+-- [50/52] src/ui/refresh_stats.lua
+-- Refresh global da UI e estatísticas periódicas.
+-- ============================================================================
 -- ------------------------- Refresh & estatísticas ------------------
 refreshUI = function()
     local restoreHome = pushIdentity(state.homeIdentity or 8)
@@ -7164,6 +7373,10 @@ task.spawn(function()
     end
 end)
 
+-- ============================================================================
+-- [51/52] src/core/cleanup.lua
+-- API pública e limpeza/unload (api.Destroy e liberação de recursos).
+-- ============================================================================
 -- ========================== CLEANUP ================================
 local api = {}
 function api.Destroy()
@@ -7226,6 +7439,11 @@ log(string.format(
     "Carregado | Parry=%s Counter=%s APB=%s | RightShift=menu | F7=parry F8=counter F6=tudo",
     tostring(CONFIG.AutoParry), tostring(CONFIG.AutoCounter), tostring(CONFIG.APBreaker)
 ))
+
+-- ============================================================================
+-- [52/52] src/main/exit.lua
+-- Fechamento de CVHubMain e bootstrap com fallback visual de erro.
+-- ============================================================================
 end
 
 local cvHubOk, cvHubErr = pcall(CVHubMain)
