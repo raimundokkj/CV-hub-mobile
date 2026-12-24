@@ -37,9 +37,8 @@ track(Workspace.ChildAdded:Connect(function(child)
 end))
 
 track(LocalPlayer.CharacterAdded:Connect(function()
-    state.hits = {}
-    state.heldBlock = false
-    state.blockReleaseAt = 0
+    state.hits, state.skipped = {}, {}
+    releaseBlock("renasceu")   -- limpa a hora do aperto que o Block.lua guardou
     state.pendingCounterAt = nil
     state.pendingCounterSrc = nil
     state.pendingCounterFOV = nil

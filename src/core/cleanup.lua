@@ -9,8 +9,11 @@ function api.Destroy()
     if CONFIG.AutoSave then
         cfgSaveNow(true)
     end
+    pcall(state.plog.flush)
+    pcall(state.tune.save)
     stopAPBreaker()
     state.lokSpeed.stop()
+    pcall(state.myM1.restore)
     if state.blatantTurn then pcall(state.blatantTurn.stop) end
     state.rTurn.destroy()
     for _, c in ipairs(conns) do

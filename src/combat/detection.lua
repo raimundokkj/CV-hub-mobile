@@ -41,283 +41,181 @@ local function cvhubFacingStrictCheck(attacker, localChar)
     return false, string.format("dot=%.2f < %.2f", dot, need)
 end
 
-local function handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
+-- Por que esse golpe não deve levantar a guarda? nil = pode levantar.
+local function skipReason(model, dist, range)
+    local allowed, why = state.white.allows(model)
+    if not allowed then
+        return why
+    end
+    if dist > range then
+        return string.format("longe: %.0f studs (alcance %d)", dist, range)
+    end
+    if not isInFOV(model, CONFIG.ParryFOV)
+        and (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
+        return string.format("fora do FOV de %d graus", math.floor(CONFIG.ParryFOV + 0.5))
+    end
+    return nil   -- com Lok Speed a câmera/personagem vira: o FOV é conferido de novo na hora
+end
+
+local function hitShape(kind, model, style, configKey, combo, key)
+    local balance = cvhubCritSharedModule(state, ReplicatedStorage, safeRequirePath, "modBalance1219", { "Shared", "Config", "Balance1219" })
+    return cvhubHitbox.shape(kind, style, configKey, combo, model, getCombatConfig(), getCombatUtils(), balance, state.tune.reach(key))
+end
+
+local M1_DURATION = 0.15   -- CombatConfig.M1.HitboxDuration
+local M1_RECORD_RANGE = 30 -- além do alcance configurado, só anota até aqui (pro console)
+
+local function registerM1(model, combo, t0, speed, fallback)
+    local lc = getLocalChar()
+    local dist = lc and getDistance(model, lc)
+    if not dist or dist > math.max(CONFIG.ParryRange, M1_RECORD_RANGE) then
+        return
+    end
+    local skip = skipReason(model, dist, CONFIG.ParryRange)
+    if not skip and (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
+        pcall(state.lokSpeed.onAttack, model)
+    end
+    local style = getStyleKey(model)
+    local key = style .. "|M" .. combo
+    addHit({
+        kind = "M1", src = model, style = style, key = key, combo = combo,
+        t0 = t0, dur = M1_DURATION / math.max(0.5, speed or 1),
+        shape = hitShape("M1", model, style, style, combo, key),
+        fallback = fallback, skip = skip,
+    })
+end
+
+local function handleM1Windup(charModel, animId, _, hitTime, _, speed)
     if not CONFIG.AutoParry or not CONFIG.ParryM1 then
         return
     end
-    if typeof(charModel) ~= "Instance" or not charModel:IsA("Model") then
+    if typeof(charModel) ~= "Instance" or not charModel:IsA("Model") or type(hitTime) ~= "number" then
         return
     end
-    if type(hitTime) ~= "number" then
-        return
-    end
-    local lc = getLocalChar()
-    if not lc or charModel == lc then
-        return
-    end
-    if not isAlive(charModel) then
+    if charModel == getLocalChar() or not isAlive(charModel) then
         return
     end
     state.lastM1Broadcast[charModel] = os.clock()
-    local dist = getDistance(charModel, lc)
+    registerM1(charModel, getM1ComboFromAnimation(charModel, animId) or 1, hitTime, tonumber(speed), false)
+end
 
-    if not dist or dist > CONFIG.ParryRange then
+-- Crit de alguém. Com o Auto tune ligado, anota até a luta dos outros: é dali que ele
+-- aprende o tempo e o alcance de cada estilo.
+local function registerCrit(model, dist, fallback, preSpeed, postSpeed, remapClip)
+    local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 70)   -- crit tem investida
+    if not CONFIG.AutoTune and dist > critRange then
         return
     end
-    -- Lok Speed: o cara vai bater; se estiver fora do FOV do Parry, puxa a câmera.
-    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
-        pcall(state.lokSpeed.onAttack, charModel)
+    local skip
+    if not CONFIG.ParryCrit then
+        skip = "Parar Crit tá desligado"
+    else
+        skip = skipReason(model, dist, critRange)
     end
-    -- FOV do Auto Parry: M1 fora do campo de visão não ativa o parry
-    -- (com Lok Speed ativo, agenda mesmo assim e revalida o FOV no press).
-    if not isInFOV(charModel, CONFIG.ParryFOV) then
-        if (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
-            if CONFIG.Debug then
-                log(string.format("M1 de %s ignorado: fora do FOV (%d graus)", charModel.Name, math.floor(CONFIG.ParryFOV + 0.5)))
-            end
-            return
-        end
+    local wind, spd, dur, src, windList = cvhubCritResolveTiming(
+        state, model, getStyleKey, getCombatConfig, getCombatUtils,
+        safeRequirePath, ReplicatedStorage, preSpeed, postSpeed, remapClip,
+        CONFIG.CritDefaultHitboxDurationMs, CONFIG.CritFallbackWindupMs
+    )
+    if type(windList) ~= "table" or #windList == 0 then
+        windList = { wind }
     end
-
-    local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
-    local combo = getM1ComboFromAnimation(charModel, animId) or 1
-    addHit(hitTime, hold, "M1", charModel, false, CONFIG.ParryFOV, combo)
-
-    if CONFIG.Debug then
-        log(string.format(
-            "M1Windup de %s | dist=%.1f | acerta em %.3fs",
-            charModel.Name, dist, hitTime - serverNow()
-        ))
+    local style = getStyleKey(model)
+    local configKey = style
+    local awakened = state.modCombatAwakenedUtils   -- carregado pelo cvhubCritResolveTiming
+    if awakened and type(awakened.ConfigKey) == "function" then
+        local ok, k = pcall(awakened.ConfigKey, model, style)
+        configKey = ok and type(k) == "string" and k ~= "" and k or style
+    end
+    local base = serverNow() - cvhubLatency(state, getPing)
+    for i = 1, #windList do
+        -- O aviso (e) e o atributo (a) erram diferente: cada um tem a sua correção.
+        local key = string.format("%s|C%d%s", string.lower(configKey), i, fallback and "a" or "e")
+        addHit({
+            kind = "Crit", src = model, style = configKey, key = key, index = i, count = #windList,
+            t0 = base + windList[i], dur = dur,
+            shape = hitShape("Crit", model, style, configKey, nil, key),
+            fallback = fallback, skip = skip, far = dist > critRange,
+        })
+    end
+    if dist <= critRange then
+        cvhubDiag(state, CONFIG.Debug, string.format(
+            "CRIT %s estilo=%s dist=%.1f em=%.3f (%s) vel=%.2f dur=%.3f toques=%d ignorado=%s",
+            model.Name, configKey, dist, wind, tostring(src), spd, dur, #windList, tostring(skip)))
     end
 end
 
-local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
-    if type(name) ~= "string" then
-        return
-    end
-    local model = resolveCharacter(name)
+local function onCrit(model, fallback, preSpeed, postSpeed, remapClip)
     local lc = getLocalChar()
-    if not model or not lc then
-        return
-    end
-    if model == lc then
-        return
-    end
-    if not isAlive(model) then
+    if not lc or model == lc or not isAlive(model) then
         return
     end
     local dist = getDistance(model, lc)
     if not dist then
         return
     end
-
-
-    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
+    local allowed = state.white.allows(model)
+    if allowed and (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
         pcall(state.lokSpeed.onAttack, model)
     end
-
-    state.lastCritBroadcast[model] = os.clock()
-    cvhubDiag(state, CONFIG.Debug, string.format(
-        "EVT StyleCritWindup name=%s pre=%s post=%s clip=%s dist=%.2f autoParry=%s parryCrit=%s",
-        tostring(name), tostring(preSpeed), tostring(postSpeed), tostring(remapClip),
-        dist, tostring(CONFIG.AutoParry), tostring(CONFIG.ParryCrit)
-    ))
-
     -- AUTO COUNTER (crit inimigo dentro do alcance e do FOV do counter)
-    if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
+    if CONFIG.AutoCounter and allowed and dist <= CONFIG.CounterRange then
         if isInFOV(model, CONFIG.CounterFOV) then
             scheduleCounter(model)
-        elseif CONFIG.Debug then
+        else
             log(string.format("Counter ignorado: crit de %s fora do FOV (%d graus)",
                 model.Name, math.floor(CONFIG.CounterFOV + 0.5)))
         end
     end
-
-    -- AUTO PARRY do crit (perfect block na hitbox do crit)
-    -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
-    local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 70)
-    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
-            if CONFIG.Debug then
-                log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
-                    model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
-            end
-            return
-        end
-        local wind, spd, dur, windSrc, windList = cvhubCritResolveTiming(
-            state, model, getStyleKey, getCombatConfig, getCombatUtils,
-            safeRequirePath, ReplicatedStorage, preSpeed, postSpeed, remapClip,
-            CONFIG.CritDefaultHitboxDurationMs, CONFIG.CritFallbackWindupMs
-        )
-        do
-            local spdEvt = tonumber(postSpeed)
-            if spdEvt and spdEvt > 0 and state.lastCritSpeed then
-                state.lastCritSpeed[model] = spdEvt
-            end
-            local hitTxt = {}
-            for i = 1, #(windList or {}) do
-                hitTxt[i] = string.format("%.3f", windList[i])
-            end
-            cvhubDiag(state, CONFIG.Debug, string.format(
-                "CRIT timing model=%s style=%s wind=%.3f src=%s spd=%.2f dur=%.3f pre=%s post=%s clip=%s hits=[%s] lat=%.3f",
-                model.Name, tostring(getStyleKey(model)), wind, tostring(windSrc), spd, dur,
-                tostring(preSpeed), tostring(postSpeed), tostring(remapClip),
-                table.concat(hitTxt, ","), cvhubLatency(state, getPing)
-            ))
-        end
-
-        local lat = cvhubLatency(state, getPing)
-        local baseNow = serverNow() - lat
-        local hitStart = baseNow + wind
-        if type(windList) ~= "table" or #windList == 0 then
-            windList = { wind }
-        end
-        for i = 1, #windList do
-            addHit(baseNow + windList[i], dur + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, false, CONFIG.ParryFOV)
-        end
-
-        if CONFIG.Debug then
-            log(string.format(
-                "StyleCritWindup de %s | dist=%.1f | in=%.3f out=%.3f clip=%.3f | wind=%.3f (%s) speed=%.2f | hitbox em %.3fs",
-                model.Name, dist, tonumber(preSpeed) or 0, tonumber(postSpeed) or 0, tonumber(remapClip) or 0,
-                wind, windSrc, spd, hitStart - serverNow()
-            ))
-        end
+    if CONFIG.AutoParry then
+        registerCrit(model, dist, fallback, preSpeed, postSpeed, remapClip)
     end
+end
+
+local function handleCritWindup(name, preSpeed, postSpeed, remapClip)
+    local model = resolveCharacter(name)
+    if not model then
+        return
+    end
+    state.lastCritBroadcast[model] = os.clock()
+    local post = tonumber(postSpeed)
+    if post and post > 0 then
+        state.lastCritSpeed[model] = post
+    end
+    onCrit(model, false, preSpeed, postSpeed, remapClip)
 end
 
 -- Fallback: quando o inimigo usa o crit, o servidor marca M2Cooldown = true nele.
 local watched = setmetatable({}, { __mode = "k" })
 
 local function onCritAttribute(model)
-    if not model or model == getLocalChar() then
-        return
-    end
-    local lc = getLocalChar()
-    if not lc or not isAlive(model) then
-        return
-    end
-    local dist = getDistance(model, lc)
-    if not dist then
-        return
-    end
-
     local lastB = state.lastCritBroadcast[model]
     if lastB and (os.clock() - lastB) < 0.35 then
         return -- o StyleCritWindup já tratou esse crit
     end
-    if (tonumber(CONFIG.LokSpeed) or 0) > 0 and state.lokSpeed then
-        pcall(state.lokSpeed.onAttack, model)
-    end
-    cvhubDiag(state, CONFIG.Debug, string.format(
-        "EVT M2Cooldown model=%s dist=%.2f autoParry=%s parryCrit=%s lastB=%s",
-        model.Name, dist, tostring(CONFIG.AutoParry), tostring(CONFIG.ParryCrit), tostring(lastB)
-    ))
-
-    if CONFIG.AutoCounter and dist <= CONFIG.CounterRange then
-        if isInFOV(model, CONFIG.CounterFOV) then
-            scheduleCounter(model)
-        elseif CONFIG.Debug then
-            log(string.format("Counter ignorado: crit de %s fora do FOV (%d graus)",
-                model.Name, math.floor(CONFIG.CounterFOV + 0.5)))
-        end
-    end
-
-    -- Crits (M2) costumam ter dash/lunge: aceita um alcance maior no telem (ex.: boxing).
-    local critRange = math.max((tonumber(CONFIG.ParryRange) or 26) + 14, 70)
-    if CONFIG.AutoParry and CONFIG.ParryCrit and dist <= critRange then
-        if not isInFOV(model, CONFIG.ParryFOV) and (tonumber(CONFIG.LokSpeed) or 0) <= 0 and CONFIG.LokSpeedBlatant ~= true then
-            if CONFIG.Debug then
-                log(string.format("Parry do crit ignorado: %s fora do FOV (%d graus)",
-                    model.Name, math.floor(CONFIG.ParryFOV + 0.5)))
-            end
-            return
-        end
-        local wind, spd, dur, _, windList = cvhubCritResolveTiming(
-            state, model, getStyleKey, getCombatConfig, getCombatUtils,
-            safeRequirePath, ReplicatedStorage, nil, nil, nil,
-            CONFIG.CritDefaultHitboxDurationMs, CONFIG.CritFallbackWindupMs
-        )
-        do
-            local hitTxt = {}
-            for i = 1, #(windList or {}) do
-                hitTxt[i] = string.format("%.3f", windList[i])
-            end
-            cvhubDiag(state, CONFIG.Debug, string.format(
-                "FALLBACK attr timing model=%s style=%s wind=%.3f spd=%.2f dur=%.3f hits=[%s] lat=%.3f",
-                model.Name, tostring(getStyleKey(model)), wind, spd, dur,
-                table.concat(hitTxt, ","), cvhubLatency(state, getPing)
-            ))
-        end
-        local lat = cvhubLatency(state, getPing)
-        local baseNow = serverNow() - lat
-        if type(windList) ~= "table" or #windList == 0 then
-            windList = { wind }
-        end
-        for i = 1, #windList do
-            addHit(baseNow + windList[i], dur + msToSec(CONFIG.BlockHoldAfterHitMs), "Crit", model, true, CONFIG.ParryFOV)
-        end
-        log(string.format("Crit (fallback atributo) de %s | dist=%.1f | wind=%.3fs", model.Name, dist, wind))
-    end
+    onCrit(model, true)
 end
 
--- Fallback por ANIMAÇÃO: detecta quando um inimigo começa uma animação de M1
--- (mesmo sem broadcast M1Windup, ex.: AP Breaker com animações falsas). O
--- timing do golpe é calculado com as mesmas funções de config do jogo.
+-- Reserva por ANIMAÇÃO: cobre o caso raro do aviso M1Windup se perder na rede (medido:
+-- 1 em 400). Soco com animação e sem aviso é isca de AP Breaker: ver evaluateHit.
 local function onCharacterAnimation(model, trackObj)
     if not CONFIG.AutoParry or not CONFIG.ParryM1 then
         return
     end
-    if not model or not model:IsA("Model") or model == LocalPlayer.Character then
+    if not model or not model:IsA("Model") or model == LocalPlayer.Character or not isAlive(model) then
         return
     end
     local anim = trackObj and trackObj.Animation
-    local animId = anim and anim.AnimationId
-    if type(animId) ~= "string" or animId == "" then
-        return
-    end
-    local lc = getLocalChar()
-    if not lc or not isAlive(model) then
-        return
-    end
-
-    local combo = getM1ComboFromAnimation(model, animId)
+    local combo = getM1ComboFromAnimation(model, anim and anim.AnimationId)
     if not combo then
         return
     end
-
-    -- Se o broadcast M1Windup desse personagem chegou agora, ele é mais preciso.
     local lastB = state.lastM1Broadcast[model]
     if lastB and (os.clock() - lastB) < 0.25 then
         return
     end
-
-    local dist = getDistance(model, lc)
-    if not dist or dist > CONFIG.ParryRange then
-        return
-    end
-    if not isInFOV(model, CONFIG.ParryFOV) then
-        if CONFIG.Debug then
-            log(string.format(
-                "Animação M1 de %s ignorada: fora do FOV (%d graus)",
-                model.Name, math.floor(CONFIG.ParryFOV + 0.5)
-            ))
-        end
-        return
-    end
-
-    local wind = getM1HitWindup(model, combo)
-    local hitTime = serverNow() + wind
-    local hold = msToSec(CONFIG.BlockHoldAfterHitMs)
-    -- fallback = true: se chegar o broadcast M1Windup real, ele substitui este hit
-    addHit(hitTime, hold, "M1", model, true, CONFIG.ParryFOV, combo)
-
-    if CONFIG.Debug then
-        log(string.format(
-            "Animação M1 de %s (combo %d) | dist=%.1f | acerta em %.3fs",
-            model.Name, combo, dist, wind
-        ))
-    end
+    local wind, speed = getM1HitWindup(model, combo)
+    registerM1(model, combo, serverNow() - cvhubLatency(state, getPing) + wind, speed, true)
 end
 
 local watchedAnimators = setmetatable({}, { __mode = "k" })

@@ -25,7 +25,7 @@ local function cfgSerialize()
                 n = 0
             end
             lines[#lines + 1] = string.format("    [%q] = %.6f,", k, n)
-        elseif tv == "string" and #v <= 128 then
+        elseif tv == "string" and #v <= 1024 then   -- a whitelist guarda até 40 ids
             lines[#lines + 1] = string.format("    [%q] = %q,", k, v)
         elseif typeof(v) == "Color3" then
             lines[#lines + 1] = string.format(
@@ -50,7 +50,7 @@ local function cfgApplyLoaded(data)
                 CONFIG[k] = v
             elseif type(default) == "number" and type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
                 CONFIG[k] = v
-            elseif type(default) == "string" and type(v) == "string" and #v <= 64 and #v > 0 then
+            elseif type(default) == "string" and type(v) == "string" and #v <= 1024 and #v > 0 then
                 CONFIG[k] = v
             elseif typeof(default) == "Color3" and type(v) == "table" and type(v.__color) == "table" then
                 local c = v.__color
@@ -129,9 +129,8 @@ do
     RTURN_SMOOTH = 0
 end
 
--- Migracao do parry (v3): garante o modo rage (OnlyFacingMe off, miss 0%).
+-- Migracao do parry (v3): garante o modo rage (miss 0%).
 if tonumber(CONFIG.ParryCfgV or 0) ~= 3 then
-    CONFIG.OnlyFacingMe = false
     CONFIG.ParryMissChance = 0
     CONFIG.ParryCfgV = 3
 end
@@ -147,6 +146,21 @@ end
 if tonumber(CONFIG.CfgSaveV or 0) ~= 2 then
     CONFIG.AutoSave = true
     CONFIG.CfgSaveV = 2
+end
+
+-- O fundo padrão deixou de ser o degradê vinho. Quem nunca mexeu nas cores tem o
+-- padrão antigo salvo no arquivo: troca pelo novo. Quem escolheu a própria cor fica com ela.
+if CONFIG.MenuThemeV < 2 then
+    local function isColor(c, r, g, b)
+        return math.abs(c.R * 255 - r) < 0.5 and math.abs(c.G * 255 - g) < 0.5 and math.abs(c.B * 255 - b) < 0.5
+    end
+    if isColor(CONFIG.CustomBackground, 15, 17, 23) and isColor(CONFIG.CustomPanel, 26, 30, 41)
+        and isColor(CONFIG.CustomGradientColor, 45, 15, 38) then
+        CONFIG.CustomBackground = Color3.fromRGB(10, 10, 12)
+        CONFIG.CustomPanel = Color3.fromRGB(24, 24, 28)
+        CONFIG.CustomGradient = false
+    end
+    CONFIG.MenuThemeV = 2
 end
 
 -- Space/ButtonA sao o pulo padrao do jogo: nunca deixe o toggle do parry

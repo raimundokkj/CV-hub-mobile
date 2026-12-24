@@ -1,17 +1,4 @@
 -- ====================== EVENTOS DE REDE ============================
-local function onPerfectBlocked(attackerName, victimName)
-    cvhubDiag(state, CONFIG.Debug, string.format(
-        "PERFECT_BLOCK attacker=%s victim=%s local=%s",
-        tostring(attackerName), tostring(victimName), tostring(LocalPlayer.Name)
-    ))
-    local lc = getLocalChar()
-    local myName = LocalPlayer.Name
-    if victimName == myName or (lc and victimName == lc.Name) then
-        state.parries = state.parries + 1
-        log(string.format("PERFECT BLOCK / PARRY! (atacante: %s)", tostring(attackerName)))
-    end
-end
-
 local function onNetEvent(eventName, ...)
     if eventName == "M1Windup" then
         local charModel, animId, serverStart, hitTime, windup, speed = ...
@@ -31,6 +18,7 @@ local function onNetEvent(eventName, ...)
             state.selfM1Windups = (state.selfM1Windups or 0) + 1
             state.lastSelfWindupAt = os.clock()
         else
+            state.broadcasts = (state.broadcasts or 0) + 1
             handleM1Windup(charModel, animId, serverStart, hitTime, windup, speed)
         end
 
@@ -43,17 +31,19 @@ local function onNetEvent(eventName, ...)
         if state.rTurn and type(state.rTurn.noteSelfHit) == "function" then
             state.rTurn.noteSelfHit(attackerName, victimName)
         end
-
-    elseif eventName == "M1PerfectBlocked" or eventName == "M2PerfectBlocked" then
-        local attackerName, victimName = ...
-        onPerfectBlocked(attackerName, victimName)
+        onHitResult(eventName, ...)
 
     elseif eventName == "CombatPairCosmetic" then
-        local cosmeticName, attackerName, defenderName = ...
-        if cosmeticName == "M1PerfectBlocked" or cosmeticName == "M2PerfectBlocked" then
-            onPerfectBlocked(attackerName, defenderName)
+        local cosmeticName, attackerName, defenderName, id = ...
+        if type(cosmeticName) == "string" then
+            onHitResult(cosmeticName, attackerName, defenderName, id)
         end
 
+    elseif eventName == "StopCombatSounds" then
+        onSwingStopped((...))
+
+    elseif type(eventName) == "string" then
+        onHitResult(eventName, ...)   -- M1Hit, M1Blocked, M1PerfectBlocked... o resto ele ignora
     end
 end
 

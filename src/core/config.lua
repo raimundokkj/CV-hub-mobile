@@ -11,6 +11,7 @@ local CONFIG = {
 
     -- ----- ESP / HUD (vida, estilo e cooldown do M2/R) -----
     ShowPlayerESP = true,       -- ESP nos jogadores: vida, estilo e cooldown do M2
+    ESPRange = 150,             -- até quantos studs o ESP aparece (a marca da whitelist ignora isso)
     ShowOwnHealth = true,       -- sua vida + cooldown do R no canto inferior esquerdo
 
     -- FOV (campo de visão em graus, 30 a 360) baseado na direção da câmera.
@@ -38,7 +39,13 @@ local CONFIG = {
     ShowMenuOnStart  = true,
 
     -- ----- AUTO PARRY -----
-    OnlyFacingMe = false,      -- só levanta o parry quando o hit do M1 for realmente pegar em mim (atacante virado pra mim / dentro do hitbox)
+    HitboxCheck = true,        -- só levanta a guarda pro golpe cuja hitbox (altura, estilo, passo) alcança você
+    ReleaseMyM1 = true,        -- solta o meu M1 enquanto um golpe chega antes do meu soco (senão a guarda é recusada)
+    AutoTune = true,           -- antecedência pelo ping medido + tempo do crit e alcance aprendidos por estilo
+    WhitelistMode = "off",     -- "off" = todo mundo, "only" = só os marcados, "ignore" = menos os marcados
+    WhitelistIds = "",         -- UserIds marcados, separados por vírgula
+    WhitelistMark = true,      -- contorno e etiqueta em cima de quem está marcado
+    WhitelistKey = "F4",       -- marca/desmarca quem está na mira
     FacingStrictness = 0,      -- 0..100%: 0 = desligado (parry em qualquer direcao); >0 = so da parry se o atacante estiver virado pra voce (quanto maior, mais estrito)
     ParryM1   = true,          -- parar M1 dos inimigos
     ParryCrit = true,          -- tentar parar o crit (M2) dos inimigos
@@ -93,12 +100,14 @@ local CONFIG = {
     HideDevConsole = false,    -- true = esconde o console do Roblox (F9); false = F9 abre normal
     HideConsoleV = 0,          -- versao da migracao do bloqueio do console (F9)
     CustomAccent = Color3.fromRGB(255, 86, 86),        -- cor de destaque
-    CustomBackground = Color3.fromRGB(15, 17, 23),     -- fundo do menu
-    CustomPanel = Color3.fromRGB(26, 30, 41),          -- painéis/linhas
-    CustomGradient = true,                             -- degradê no fundo
+    CustomBackground = Color3.fromRGB(10, 10, 12),     -- fundo do menu
+    CustomPanel = Color3.fromRGB(24, 24, 28),          -- painéis/linhas
+    CustomGradient = false,                            -- degradê no fundo
     CustomGradientColor = Color3.fromRGB(45, 15, 38),  -- cor final do degradê
     CustomGradientAngle = 35,                          -- ângulo do degradê (graus)
     CustomBackgroundTransparency = 0.0,                -- 0 = opaco, 0.5 = bem transparente
+    MenuWidth = 0,                                     -- tamanho escolhido puxando o canto do menu (0 = automático)
+    MenuHeight = 0,
 
     -- ----- DSYNC (dessincronização: oponentes veem você parado/lagado) -----
     DSync = false,             -- liga/desliga o dsync
@@ -108,8 +117,14 @@ local CONFIG = {
     -- ----- AUTO SAVE -----
     AutoSave = true,           -- salva/carrega as configurações automaticamente
     CfgSaveV = 2,              -- versão do auto save (migração)
+    MenuThemeV = 1,            -- vira 2 depois da troca do fundo padrão (ver config_io)
 
     -- ----- MOBILE / TOUCH -----
+    LogFilter = "mine",        -- console do parry: "mine" = só golpes em mim, "all" = com os ignorados
+    LogOverlay = false,        -- janelinha do console do parry na tela
+    LogOverlayX = 0,           -- onde ela foi largada (0 = lugar padrão)
+    LogOverlayY = 0,
+
     MobileControls = true,     -- mostra a barra touch (TUDO / PARRY / COUNTER / APB / DSYNC) em dispositivos touch
 
     Debug = true,              -- logs internos (memória) - NUNCA imprime no console do Roblox

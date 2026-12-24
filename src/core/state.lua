@@ -1,9 +1,11 @@
 -- ============================ ESTADO ===============================
 local state = {
-    hits = {},                -- { t = hitServerTime, tail = s, kind = "M1"|"Crit", src = model, fallback = bool }
-    heldBlock = false,
-    blockStartedAt = 0,       -- serverNow() no momento em que chamamos Block()
-    blockReleaseAt = 0,       -- serverNow() estimado para soltar o block
+    hits = {},                -- golpes que podem levantar a guarda (ver addHit em combat/parry.lua)
+    skipped = {},             -- ignorados que ainda vão pro console (ver addHit)
+    incoming = {},            -- últimos golpes vistos, inclusive os ignorados (console e auto tune)
+    poses = setmetatable({}, { __mode = "k" }), -- [model] = posição/velocidade medidas (hitbox)
+    heldBlock = false,        -- true = a guarda levantada é nossa
+    guard = nil,              -- { at = hora do aperto, mode, covers = golpes cobertos, defended }
     pendingCounterAt = nil,   -- os.clock() do M2 agendado
     pendingCounterSrc = nil,  -- personagem que disparou o crit (para revalidar o range)
     pendingCounterFOV = nil,  -- FOV usado quando o counter foi agendado
@@ -29,6 +31,8 @@ local state = {
     dsyncPrevLook = nil,      -- LookVector anterior (auto-pause em giro rápido)
     dsyncHooked = false,      -- hook de __index instalado
     dsyncOriginalIndex = nil, -- __index original do game
+    seenResults = {},         -- [id do evento] = true (o mesmo resultado chega por dois canais)
+    broadcasts = 0,           -- avisos de M1 recebidos: com o canal vivo, soco sem aviso é isca
     parries = 0,
     counters = 0,
     measuredLatency = nil,    -- latencia de ida medida pelo serverStart do M1Windup

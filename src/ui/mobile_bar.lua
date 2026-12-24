@@ -84,7 +84,8 @@ local function cvhubSetupMobile(deps)
 
     local function refresh()
         if not bar then return end
-        bar.Visible = (config.MobileControls ~= false) and (uis.TouchEnabled == true)
+        -- Com o menu aberto a barra some: ela ficava por cima do topo dele.
+        bar.Visible = (config.MobileControls ~= false) and (uis.TouchEnabled == true) and not deps.main.Visible
         setStyle(btnAll, config.AutoParry and config.AutoCounter)
         setStyle(btnParry, config.AutoParry)
         setStyle(btnCounter, config.AutoCounter)

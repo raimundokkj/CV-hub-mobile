@@ -149,15 +149,11 @@ local function tryFireCounter()
     end
 
     -- Não soltar o block se um parry está prestes a acontecer / acontecendo agora
-    local nowS = serverNow()
-    local leadS = msToSec(CONFIG.ParryLeadMs)
-    for _, h in ipairs(state.hits) do
-        if nowS >= h.t - leadS - 0.02 and nowS <= h.t + 0.05 then
-            state.pendingCounterAt = os.clock() + 0.03
-            state.pendingCounterSrc = src
-            state.pendingCounterFOV = pendingFOV
-            return
-        end
+    if parryBusy(serverNow()) then
+        state.pendingCounterAt = os.clock() + 0.03
+        state.pendingCounterSrc = src
+        state.pendingCounterFOV = pendingFOV
+        return
     end
 
     -- O M2 do jogo recusa se Blocking == true: se fomos nós que seguramos, solta

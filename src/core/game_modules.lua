@@ -87,20 +87,41 @@ end
 
 local function getCombatUtils()
     if CombatUtilsCache == nil then
-        local mod = safeRequirePath(ReplicatedStorage, { "Packages", "CombatUtils" })
-        if not mod then
-            local ok, m = pcall(function()
-                local pk = ReplicatedStorage:FindFirstChild("Packages")
-                local cu = pk and pk:FindFirstChild("CombatUtils") or ReplicatedStorage:FindFirstChild("CombatUtils")
-                if cu then
-                    return require(cu)
+        local function isUtils(m)
+            return type(m) == "table" and type(rawget(m, "GetCharacterHeight")) == "function"
+        end
+        local mod = nil
+        if ReplicatedStorage:FindFirstChild("Packages") then
+            mod = safeRequirePath(ReplicatedStorage, { "Packages", "CombatUtils" })
+        end
+        -- O jogo tira a pasta Packages do ReplicatedStorage depois de carregar. Sem este
+        -- módulo a altura e a velocidade de ataque de todo mundo viravam 1.
+        if not isUtils(mod) and type(getloadedmodules) == "function" then
+            local ok, list = pcall(getloadedmodules)
+            for _, m in ipairs(ok and list or {}) do
+                if m.Name == "CombatUtils" then
+                    local restore = pushIdentity(2)
+                    local okReq, res = pcall(require, m)
+                    if restore then
+                        restore()
+                    end
+                    if okReq and isUtils(res) then
+                        mod = res
+                        break
+                    end
                 end
-            end)
-            if ok and type(m) == "table" then
-                mod = m
             end
         end
-        CombatUtilsCache = mod or false
+        if not isUtils(mod) and Block and type(debug.getupvalues) == "function" then
+            local ok, ups = pcall(debug.getupvalues, Block.ApplyLocalParriedStun)
+            for _, v in pairs(ok and type(ups) == "table" and ups or {}) do
+                if isUtils(v) then
+                    mod = v
+                    break
+                end
+            end
+        end
+        CombatUtilsCache = isUtils(mod) and mod or false
     end
     return CombatUtilsCache or nil
 end

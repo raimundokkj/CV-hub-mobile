@@ -319,28 +319,102 @@ local function cvhubInitESP(deps)
         }
     end
 
+    -- ---------- Marca da whitelist ----------
+    -- Contorno no boneco + etiqueta em cima da cabeça. Não depende do ESP nem do alcance dele.
+    local TAG_H, MARK_GAP = 54, 5
+    local marks = {}
+    local function destroyMark(plr)
+        local mark = marks[plr]
+        if mark then
+            marks[plr] = nil
+            mark.pill:Destroy()
+            mark.outline:Destroy()
+        end
+    end
+    local function updateMark(plr, char, text, color, sp, tagVisible)
+        local mark = marks[plr]
+        if not mark then
+            mark = {
+                pill = make("TextLabel", {
+                    Name = "WhitelistMark", AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.new(0, 78, 0, 18),
+                    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11,
+                    TextColor3 = Color3.new(1, 1, 1), Text = "", Visible = false, ZIndex = 4,
+                }, espGui),
+                outline = make("Highlight", {
+                    Name = "WhitelistOutline", FillTransparency = 0.8, OutlineTransparency = 0,
+                    DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+                }, espGui),
+            }
+            corner(mark.pill, 9)
+            marks[plr] = mark
+        end
+        if mark.outline.Adornee ~= char then
+            mark.outline.Adornee = char
+        end
+        if mark.color ~= color then
+            mark.color = color
+            mark.pill.BackgroundColor3 = color
+            mark.outline.FillColor = color
+            mark.outline.OutlineColor = color
+        end
+        if mark.text ~= text then
+            mark.text = text
+            mark.pill.Text = text
+        end
+        mark.pill.Visible = sp ~= nil
+        if sp then
+            local up = tagVisible and TAG_H + MARK_GAP or 0
+            mark.pill.Position = UDim2.new(0, math.floor(sp.X + 0.5), 0, math.floor(sp.Y + 0.5) - up)
+        end
+    end
+
+    -- Ponto na tela em cima da cabeça, ou nil se estiver fora dela.
+    local function screenPoint(cam, part)
+        local ok, sp = pcall(function() return cam:WorldToViewportPoint(part.Position + Vector3.new(0, 3.0, 0)) end)
+        local vp = cam.ViewportSize
+        if ok and sp and sp.Z and sp.Z > 0 and vp
+            and sp.X >= -40 and sp.X <= vp.X + 40
+            and sp.Y >= -30 and sp.Y <= vp.Y + 90 then
+            return sp
+        end
+        return nil
+    end
+
+    local function inEspRange(cam, part)
+        local own = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local from = own and own.Position or cam.CFrame.Position
+        return (part.Position - from).Magnitude <= (tonumber(config.ESPRange) or 150)
+    end
+
     local function updatePlayerTags()
-        local show = config.ShowPlayerESP == true
+        local showTags = config.ShowPlayerESP == true
         local cam = Workspace.CurrentCamera
         local nowL = os.clock()
-        if show and cam then
+        if cam then
             for _, plr in ipairs(players:GetPlayers()) do
                 if plr ~= localPlayer and plr.Parent ~= nil then
                     local char = plr.Character
                     local hum = char and char:FindFirstChildOfClass("Humanoid")
                     local part = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
                     local tag = tags[plr]
-                    if char and hum and part and hum.Health > 0 then
+                    local alive = char and hum and part and hum.Health > 0
+                    local show = alive and showTags and inEspRange(cam, part)
+                    local markText, markColor
+                    if alive and deps.getMark then
+                        markText, markColor = deps.getMark(plr)
+                    end
+                    local sp = (show or markText) and screenPoint(cam, part) or nil
+                    if markText then
+                        updateMark(plr, char, markText, markColor, sp, show)
+                    else
+                        destroyMark(plr)
+                    end
+                    if show then
                         if not tag then
                             tag = createTag(plr)
                             tags[plr] = tag
                         end
-                        local wp = part.Position + Vector3.new(0, 3.0, 0)
-                        local okW, sp = pcall(function() return cam:WorldToViewportPoint(wp) end)
-                        local vp = cam.ViewportSize
-                        if okW and sp and sp.Z and sp.Z > 0 and vp
-                            and sp.X >= -40 and sp.X <= vp.X + 40
-                            and sp.Y >= -30 and sp.Y <= vp.Y + 90 then
+                        if sp then
                             tag.root.Visible = true
                             tag.root.Position = UDim2.new(0, math.floor(sp.X + 0.5), 0, math.floor(sp.Y + 0.5))
                             local disp = plr.DisplayName
@@ -401,9 +475,10 @@ local function cvhubInitESP(deps)
                     end
                 end
             end
-        else
-            for _, tag in pairs(tags) do
-                if tag.root.Visible then tag.root.Visible = false end
+        end
+        for plr in pairs(marks) do
+            if plr.Parent == nil then
+                destroyMark(plr)
             end
         end
         for plr, tag in pairs(tags) do

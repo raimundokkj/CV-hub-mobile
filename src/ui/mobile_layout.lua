@@ -1,7 +1,9 @@
 -- ===================== SUPORTE MOBILE (fora do CVHubMain) ============
 -- Fica fora do CVHubMain para nao estourar o limite de locals do Lua/Luau.
 local function cvhubInitMenuLayout(deps)
+    local MIN_W, MIN_H = 430, 300      -- menor que isso as abas e os controles nao cabem
     local state = deps.state
+    local config = deps.config
     local main = deps.main
     local uis = deps.uis
     local ws = deps.workspace
@@ -14,6 +16,8 @@ local function cvhubInitMenuLayout(deps)
         lastW = -1,
         lastH = -1,
         scaleObj = scaleObj,
+        minW = MIN_W,
+        minH = MIN_H,
     }
     state.mobile = m
     m.updateLayout = function(force)
@@ -23,33 +27,35 @@ local function cvhubInitMenuLayout(deps)
         local vw = tonumber(vp.X) or 1280
         local vh = tonumber(vp.Y) or 720
         if vw <= 0 or vh <= 0 then return end
-        if not force and vw == m.lastW and vh == m.lastH then return end
-        m.lastW, m.lastH = vw, vh
+        local extra = deps.textExtra()
+        if not force and vw == m.lastW and vh == m.lastH and extra == m.lastExtra then return end
+        m.lastW, m.lastH, m.lastExtra = vw, vh, extra
+
         local isTouch = uis.TouchEnabled == true
         local topInset = isTouch and 44 or 0
-        local scale = math.clamp((vw - 16) / 660, 0.55, 1)
-        local availH = math.max(180, vh - topInset - 16)
-        local logicalH = math.min(540, availH / scale)
+        local availW, availH = math.max(1, vw - 16), math.max(1, vh - topInset - 16)
+        -- No celular encolhe um pouco pra sobrar jogo na tela; no PC fica 1:1.
+        local scale = isTouch and math.clamp(availH / 420, 0.8, 1) or 1
+        scale = scale * (1 + extra / 24)   -- letra grande nas opcoes do Roblox = menu maior
+        scale = math.max(0.4, math.min(scale, availW / MIN_W, availH / MIN_H))
+        local w = config.MenuWidth > 0 and config.MenuWidth or 620
+        local h = config.MenuHeight > 0 and config.MenuHeight or 430
+        w = math.floor(math.clamp(w, MIN_W, math.max(MIN_W, availW / scale)))
+        h = math.floor(math.clamp(h, MIN_H, math.max(MIN_H, availH / scale)))
         scaleObj.Scale = scale
-        main.Size = UDim2.new(0, 660, 0, logicalH)
-        local absW = 660 * scale
-        local absH = logicalH * scale
-        if not m.moved then
-            local px = (vw - absW) * 0.5
-            local py = topInset + math.max(0, (vh - topInset - absH) * 0.5)
-            main.Position = UDim2.new(0, math.floor(px + 0.5), 0, math.floor(py + 0.5))
+        deps.setSize(w, h, scale)
+
+        local absW, absH = w * scale, h * scale
+        local x, y
+        if m.moved then
+            x = math.clamp(main.Position.X.Offset, 0, math.max(0, vw - absW))
+            y = math.clamp(main.Position.Y.Offset, topInset, math.max(topInset, vh - absH))
         else
-            local curX = (main.Position and main.Position.X and main.Position.X.Offset) or 0
-            local curY = (main.Position and main.Position.Y and main.Position.Y.Offset) or 0
-            local maxX = math.max(0, vw - absW)
-            local maxY = math.max(topInset, vh - absH)
-            main.Position = UDim2.new(
-                0, math.floor(math.clamp(curX, 0, maxX) + 0.5),
-                0, math.floor(math.clamp(curY, topInset, maxY) + 0.5)
-            )
+            x = (vw - absW) * 0.5
+            y = topInset + math.max(0, (vh - topInset - absH) * 0.5)
         end
+        main.Position = UDim2.new(0, math.floor(x + 0.5), 0, math.floor(y + 0.5))
     end
     m.updateLayout(true)
     return m
 end
-

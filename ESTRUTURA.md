@@ -34,6 +34,7 @@ src/
 │   ├── services.lua           # serviços do Roblox, identidade de thread, logs
 │   ├── dev_console.lua        # bloqueio do F9 e log()
 │   ├── game_modules.lua       # require seguro dos módulos do jogo
+│   ├── parry_log.lua          # console do parry (CVHub_parry_log.txt)
 │   ├── network.lua            # canais de broadcast/rede
 │   ├── state.lua              # estado compartilhado + track()
 │   ├── helpers.lua            # serverNow, ping, personagem, distância...
@@ -44,9 +45,14 @@ src/
 │   ├── crit_timing.lua        # timing do M2 (crit) pelo jogo/evento
 │   ├── crit_latency.lua       # latência, lead de input e diagnóstico
 │   ├── input_binds.lua        # binds de teclado/mouse
-│   ├── m1_prediction.lua      # previsão se o M1 vai acertar
+│   ├── m1_prediction.lua      # hitbox real do golpe (altura, estilo, passo)
+│   ├── block_gate.lua         # o jogo deixa levantar a guarda? (e o motivo)
+│   ├── auto_tune.lua          # antecedência, tempo do crit e alcance aprendidos
+│   ├── parry_eval.lua         # decide se o golpe pega em mim e quando
+│   ├── parry_result.lua       # resultado de cada golpe (console e auto tune)
 │   ├── anim_timing.lua        # estilo, attack speed, windup e combo
-│   ├── parry.lua              # Block / Auto Parry e fila de hits
+│   ├── parry.lua              # levantar/soltar a guarda e fila de golpes
+│   ├── m1_hold.lua            # solta o meu M1 quando um golpe chega antes do meu soco
 │   ├── counter.lua            # agenda do Auto Counter
 │   ├── ap_breaker.lua         # animações falsas de M1
 │   ├── counter_exec.lua       # execução/verificação do counter
@@ -54,6 +60,7 @@ src/
 │   ├── network_events.lua     # handlers dos eventos de rede
 │   └── main_loop.lua          # loop principal (Heartbeat)
 ├── features/                  # recursos do script
+│   ├── whitelist.lua          # whitelist do parry e do counter
 │   ├── esp.lua                # ESP/HUD
 │   ├── fov.lua                # cálculo de FOV/câmera
 │   ├── lok_speed.lua          # Lok Speed (câmera)
@@ -68,13 +75,18 @@ src/
     ├── load_error.lua         # limpeza de aviso de erro antigo
     ├── photo_icon.lua         # foto/ícone embutido (base64)
     ├── menu_theme.lua         # THEME, applyTheme, new()
-    ├── menu_layout.lua        # janela, fundo, header, banner, nav, rodapé
-    ├── menu_widgets.lua       # section, info, toggle, slider, keybind...
-    ├── menu_custom.lua        # helpers de cores/presets/prévia
+    ├── menu_icons.lua         # tabela UI do menu + ícones desenhados
+    ├── menu_layout.lua        # janela, lateral, busca, abas, subabas, colunas
+    ├── menu_widgets.lua       # toggle, slider, dropdown, keybind, status, help
+    ├── menu_custom.lua        # helpers de cores/presets
     ├── pages_parry.lua        # página PARRY
     ├── pages_counter.lua      # página COUNTER
     ├── pages_rturn.lua        # página VIRADA R
     ├── pages_breaker.lua      # página AP BREAKER
+    ├── pages_dsync.lua        # página DSYNC
+    ├── pages_visual.lua       # página VISUAL
+    ├── pages_console.lua      # página CONSOLE
+    ├── parry_overlay.lua      # janelinha do console na tela
     ├── pages_custom.lua       # página CUSTOM
     ├── pages_settings.lua     # página SETTINGS
     ├── window.lua             # arrastar, minimizar, botão flutuante

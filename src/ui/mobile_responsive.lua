@@ -1,10 +1,13 @@
 -- ===================== MOBILE / RESPONSIVO =========================
 cvhubInitMenuLayout({
     state = state,
+    config = CONFIG,
     main = main,
     new = new,
     workspace = Workspace,
     uis = UserInputService,
+    setSize = UI.setSize,
+    textExtra = UI.textExtra,
 })
 if UserInputService.TouchEnabled == true then
     cvhubSetupMobile({
@@ -13,7 +16,8 @@ if UserInputService.TouchEnabled == true then
         theme = THEME,
         menuGui = menuGui,
         new = new,
-        addRefresh = addRefresh,
+        addRefresh = UI.addRefresh,
+        main = main,
         track = track,
         log = log,
         uis = UserInputService,
@@ -25,4 +29,5 @@ if UserInputService.TouchEnabled == true then
         setRTurn = state.setRTurn,
         runHome = state.runHome,
     })
+    UI.capText(state.mobile.bar, 1)
 end

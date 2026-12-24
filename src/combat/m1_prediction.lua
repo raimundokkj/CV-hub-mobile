@@ -1,126 +1,103 @@
-local function cvhubM1WouldHit(attacker, localChar, style, combo, hitTime, nowServer, getCombatConfig, getCombatUtils, facingDot)
-    if not attacker or not localChar then
-        return true, "sem alvo"
-    end
-    local function flagTrue(name)
-        local ok, v = pcall(function()
-            return localChar:GetAttribute(name)
-        end)
-        return ok and v == true
-    end
-    if flagTrue("IFRAMES") then return false, "IFRAMES" end
-    if flagTrue("EvasiveIFrames") then return false, "EvasiveIFrames" end
-    if flagTrue("PerfectBlocking") then return false, "PerfectBlocking" end
-    if flagTrue("Blocking") then return false, "Blocking" end
-    if flagTrue("Downed") then return false, "Downed" end
+-- ===================== HITBOX DO GOLPE ==============================
+-- Mesma conta do jogo: caixa do M1.lua (tamanho e distância pela altura, alcance do
+-- Balance1219, passo do estilo) contra o corpo do BodyShape (raio de 2,25 studs).
+-- A folga foi medida em lutas do servidor (23/12): dos socos que acertaram, a caixa seca
+-- pega 75%, com 2 studs 90%, com 3 studs 94%. O resto é lag do outro: ver state.tune.widen.
+local cvhubHitbox = {
+    BODY_RADIUS = 2.25,        -- BodyShape.Touches: 5.0625 = 2.25²
+    M1_MARGIN = 3,
+    CRIT_MARGIN = 4,           -- crit tem investida e tamanho por estilo
+    CRIT_BACK = 6,             -- crit em área também pega do lado e atrás
+    SPEED_MAX = 60,            -- acima disso é teleporte ou tranco da rede
+}
 
-    local CU = getCombatUtils()
-    local CC = getCombatConfig()
-    if not CU or not CC then
-        return true, "sem config"
-    end
-    local aRoot = attacker:FindFirstChild("HumanoidRootPart")
-    local lRoot = localChar:FindFirstChild("HumanoidRootPart")
-    if not aRoot or not lRoot then
-        return true, "sem root"
-    end
-
-    local height = nil
-    if type(CU.GetCharacterHeight) == "function" then
-        local ok, h = pcall(CU.GetCharacterHeight, attacker)
-        if ok and type(h) == "number" then
-            height = h
+-- Tudo que muda por golpe, lido uma vez quando ele começa.
+-- reachSeen = maior distância em que esse golpe já acertou alguém (auto tune), ou nil.
+function cvhubHitbox.shape(kind, style, configKey, combo, attacker, CC, CU, balance, reachSeen)
+    local function call(fn, default, ...)
+        if type(fn) ~= "function" then
+            return default
         end
+        local ok, v = pcall(fn, ...)
+        return ok and type(v) == "number" and v == v and v or default
     end
-    local sizeMul = 1
-    if height and type(CU.GetHitboxSizeMultiplier) == "function" then
-        local ok, v = pcall(CU.GetHitboxSizeMultiplier, height)
-        if ok and type(v) == "number" and v > 0 then
-            sizeMul = v
-        end
-    end
-    local offsetMul = 1
-    if height and type(CU.GetHitboxOffsetMultiplier) == "function" then
-        local ok, v = pcall(CU.GetHitboxOffsetMultiplier, height)
-        if ok and type(v) == "number" and v > 0 then
-            offsetMul = v
-        end
-    end
-
-    local boxSize = Vector3.new(4, 4, 4) * sizeMul
-    local forwardOffset = 4 * offsetMul
-    if type(CC.GetStyleHitboxForwardOffset) == "function" then
-        local ok, v = pcall(CC.GetStyleHitboxForwardOffset, style, "M1")
-        if ok and type(v) == "number" then
-            forwardOffset = v * offsetMul
-        end
-    end
+    CC, CU = CC or {}, CU or {}
+    local crit = kind == "Crit"
+    local height = call(CU.GetCharacterHeight, nil, attacker)
+    local sizeMul = call(CU.GetHitboxSizeMultiplier, 1, height)
+    local reach = crit and 1 or call(balance and balance.M1Reach, 1, style, combo or 1)
+    local offset = call(CC.GetStyleHitboxForwardOffset, crit and 3 or 4, crit and configKey or style, crit and "M2" or "M1")
+        * call(CU.GetHitboxOffsetMultiplier, 1, height) * reach
+    local size = Vector3.new(4 * sizeMul, 4 * sizeMul, 4 * sizeMul * reach)
     if type(CU.ExtendMeleeHitbox) == "function" then
-        local ok, newSize, newOffset = pcall(CU.ExtendMeleeHitbox, attacker, boxSize, forwardOffset)
-        if ok then
-            if typeof(newSize) == "Vector3" then
-                boxSize = newSize
-            end
-            if type(newOffset) == "number" then
-                forwardOffset = newOffset
-            end
+        local ok, s, o = pcall(CU.ExtendMeleeHitbox, attacker, size, offset)
+        if ok and typeof(s) == "Vector3" and type(o) == "number" then
+            size, offset = s, o
         end
     end
-    local gap = (forwardOffset - (boxSize.Z * 0.5)) - 1
-    if gap > 0 then
-        boxSize = boxSize + Vector3.new(0, 0, gap)
-        forwardOffset = forwardOffset - (gap * 0.5)
+    local step
+    if crit then
+        step = call(CC.GetStyleM2StepForwardStuds, 0, configKey)
+    else
+        step = call(CC.GetStyleM1StepForwardStuds, 0, style, combo or 1)
     end
-
-    local stepStuds = 0
-    if type(CC.GetStyleM1StepForwardStuds) == "function" then
-        local ok, v = pcall(CC.GetStyleM1StepForwardStuds, style, combo or 1)
-        if ok and type(v) == "number" and v > 0 then
-            stepStuds = v
-        end
+    local front = offset + size.Z / 2 + step
+    if crit then   -- o tamanho da caixa do crit fica no servidor: usa o que já foi visto acertar
+        front = math.max(front, cvhubHitbox.CRIT_BACK, (reachSeen or 0) - cvhubHitbox.BODY_RADIUS)
     end
-
-    local dt = math.clamp((tonumber(hitTime) or nowServer) - nowServer, 0, 0.4)
-    local aVel = aRoot.AssemblyLinearVelocity
-    if typeof(aVel) ~= "Vector3" then
-        aVel = Vector3.new(0, 0, 0)
-    end
-    local lVel = lRoot.AssemblyLinearVelocity
-    if typeof(lVel) ~= "Vector3" then
-        lVel = Vector3.new(0, 0, 0)
-    end
-    local aPos = aRoot.Position + (aVel * dt)
-    local lPos = lRoot.Position + (lVel * dt)
-    local cf = CFrame.new(aPos) * aRoot.CFrame.Rotation * CFrame.new(0, 0, -forwardOffset)
-    local okPt, p = pcall(function()
-        return cf:PointToObjectSpace(lPos)
-    end)
-    if not okPt or typeof(p) ~= "Vector3" then
-        return true, "sem geometria"
-    end
-
-    local margin = 1.4
-    local maxX = (boxSize.X * 0.5) + margin
-    local maxY = (boxSize.Y * 0.5) + margin
-    local maxZ = (boxSize.Z * 0.5) + margin + math.min(stepStuds, 8) * 0.8
-    if math.abs(p.X) <= maxX and math.abs(p.Y) <= maxY and math.abs(p.Z) <= maxZ then
-        return true, "dentro"
-    end
-    -- Fallback generoso: se o atacante está virado para mim (cone frontal
-    -- do jogo, dot >= 0.2) e dentro do alcance do golpe, considera que o
-    -- hit vai pegar em mim (evita falso negativo em M1 com passo/dash).
-    local lFlat = Vector3.new(lPos.X - aPos.X, 0, lPos.Z - aPos.Z)
-    local distFlat = lFlat.Magnitude
-    local aLook = aRoot.CFrame.LookVector
-    local lookFlat = Vector3.new(aLook.X, 0, aLook.Z)
-    if distFlat > 1e-3 and lookFlat.Magnitude > 1e-3 then
-        local dot = lookFlat.Unit:Dot(lFlat.Unit)
-        local reach = forwardOffset + (boxSize.Z * 0.5) + math.min(stepStuds, 8) + 4.5
-        local coneDot = (type(facingDot) == "number" and facingDot >= 0) and facingDot or 0.2
-        if dot >= coneDot and distFlat <= reach then
-            return true, "cone"
-        end
-    end
-    return false, string.format("fora dx=%.2f dy=%.2f dz=%.2f", p.X, p.Y, p.Z)
+    return {
+        halfX = size.X / 2,
+        halfY = size.Y / 2,
+        front = front,
+        back = math.min(1, offset - size.Z / 2),   -- o jogo estica a caixa até encostar no corpo
+        height = height,
+    }
 end
 
+-- Quanto falta (studs) pra caixa encostar em mim. <= 0 = encosta.
+-- x/y/z = eu no espaço do atacante (z = pra frente dele).
+function cvhubHitbox.gap(shape, x, y, z, bodyY)
+    local dx = math.max(math.abs(x) - shape.halfX, 0)
+    local dz = math.max(shape.back - z, z - shape.front, 0)
+    local dy = math.max(y - bodyY * 1.5 - shape.halfY, -(y + bodyY * 1.1) - shape.halfY, 0)
+    return math.max(math.sqrt(dx * dx + dz * dz) - cvhubHitbox.BODY_RADIUS, dy)
+end
+
+-- Velocidade medida pela posição: a AssemblyLinearVelocity dos outros chega zerada.
+function cvhubHitbox.track(pose, now, pos)
+    local dt = pose.t and (now - pose.t) or math.huge
+    if dt > 0.4 then
+        pose.t, pose.p, pose.vel = now, pos, Vector3.new(0, 0, 0)
+    elseif dt >= 0.08 then
+        local v = (pos - pose.p) / dt
+        pose.vel = v.Magnitude <= cvhubHitbox.SPEED_MAX and v or Vector3.new(0, 0, 0)
+        pose.t, pose.p = now, pos
+    end
+end
+
+-- O golpe pega em mim? hit = { kind, shape, facedMe }; lead = segundos até ele sair.
+-- Devolve: pega?, quanto faltou (studs), distância, se a caixa em si (com o ângulo) pegou.
+function cvhubHitbox.check(hit, aRoot, aVel, myRoot, myVel, lead, latency, margin)
+    lead = math.clamp(lead, 0, 0.35)
+    -- O que eu vejo dele já é velho (latência) e o M1 sai 0.1 s à frente do movimento.
+    local shift = aVel * (lead + latency + 0.1) - myVel * math.max(0, lead - latency)
+    local delta = (myRoot.Position + myRoot.CFrame.LookVector * 0.6) - aRoot.Position
+    local cf = aRoot.CFrame
+    local bodyY = myRoot.Size.Y
+    local best, bestBox = math.huge, math.huge
+    for _, d in ipairs({ delta, delta - shift }) do   -- parado onde está ou seguindo o movimento
+        local x, y, z = d:Dot(cf.RightVector), d.Y, d:Dot(cf.LookVector)
+        local gap = cvhubHitbox.gap(hit.shape, x, y, z, bodyY)
+        bestBox = math.min(bestBox, gap)
+        if hit.kind == "Crit" or hit.facedMe then
+            -- Já esteve virado pra mim neste golpe (pode girar de novo) ou é crit em área:
+            -- vale a distância, não o ângulo.
+            local flat = math.sqrt(x * x + z * z)
+            local dy = cvhubHitbox.gap(hit.shape, 0, y, hit.shape.front, bodyY)
+            gap = math.min(gap, math.max(flat - hit.shape.front - cvhubHitbox.BODY_RADIUS, dy))
+        end
+        best = math.min(best, gap)
+    end
+    local flat = Vector3.new(delta.X, 0, delta.Z).Magnitude
+    return best <= margin, best - margin, flat, bestBox <= margin
+end

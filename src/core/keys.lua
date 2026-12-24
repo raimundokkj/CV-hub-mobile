@@ -11,6 +11,7 @@ local keys = {
     rturn   = resolveKey(CONFIG.ToggleRTurnKey),
     dsync   = resolveKey(CONFIG.DSyncKey),
     menu    = resolveKey(CONFIG.MenuKey),
+    whitelist = resolveKey(CONFIG.WhitelistKey),
 }
 
 -- Captura de tecla no menu (SETTINGS): quando capturingBind ~= nil, a próxima
@@ -46,11 +47,13 @@ local function applyCapturedKey(kc)
         elseif slot == "rturn" then
             CONFIG.ToggleRTurnKey = name
             keys.rturn = kc
-
+        elseif slot == "whitelist" then
+            CONFIG.WhitelistKey = name
+            keys.whitelist = kc
         end
         log(string.format(
             "[Gakuran AC] Tecla do %s definida: %s",
-            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or (slot == "rturn" and "Virada do R" or "Dsync"))),
+            slot == "parry" and "Auto Parry" or (slot == "counter" and "Auto Counter" or (slot == "breaker" and "AP Breaker" or (slot == "rturn" and "Virada do R" or (slot == "whitelist" and "Whitelist" or "Dsync")))),
             tostring(name)
         ))
     end
@@ -159,6 +162,8 @@ track(UserInputService.InputBegan:Connect(function(input, processed)
         elseif cvhubMatchesBind(keys.rturn, input) then
             state.setRTurn(not RTURN_ENABLED)
             log(("[Gakuran AC] Virada do R: %s"):format(RTURN_ENABLED and "ON" or "OFF"))
+        elseif cvhubMatchesBind(keys.whitelist, input) then
+            state.white.toggleAimed()
         elseif cvhubMatchesBind(keys.all, input) then
             hideDevConsole()
             triggerToggleAll()

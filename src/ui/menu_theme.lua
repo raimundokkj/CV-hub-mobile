@@ -1,9 +1,9 @@
 -- ============================ MENU (UI) ============================
 -- Nome do menu: CV Hub
 local THEME = {
-    bg       = Color3.fromRGB(15, 17, 23),
+    bg       = Color3.fromRGB(10, 10, 12),
     header   = Color3.fromRGB(22, 25, 34),
-    panel    = Color3.fromRGB(26, 30, 41),
+    panel    = Color3.fromRGB(24, 24, 28),
     panel2   = Color3.fromRGB(35, 40, 54),
     stroke   = Color3.fromRGB(60, 68, 88),
     text     = Color3.fromRGB(240, 242, 247),
@@ -29,8 +29,8 @@ end
 -- Recalcula a paleta do menu a partir das cores configuradas em CUSTOM.
 local function computeTheme()
     local accent = CONFIG.CustomAccent or Color3.fromRGB(255, 86, 86)
-    local bg = CONFIG.CustomBackground or Color3.fromRGB(15, 17, 23)
-    local panel = CONFIG.CustomPanel or Color3.fromRGB(26, 30, 41)
+    local bg = CONFIG.CustomBackground or Color3.fromRGB(10, 10, 12)
+    local panel = CONFIG.CustomPanel or Color3.fromRGB(24, 24, 28)
     local dark = luminance(bg) < 0.55
     local base = dark and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(0, 0, 0)
     local textCol = dark and Color3.fromRGB(240, 242, 247) or Color3.fromRGB(22, 24, 30)
@@ -81,7 +81,7 @@ local function applyTheme()
     end
     if bgGradientEffect then
         bgGradientEffect.Enabled = CONFIG.CustomGradient and true or false
-        local c1 = CONFIG.CustomBackground or Color3.fromRGB(15, 17, 23)
+        local c1 = CONFIG.CustomBackground or Color3.fromRGB(10, 10, 12)
         local c2 = CONFIG.CustomGradientColor or c1
         bgGradientEffect.Color = ColorSequence.new(c1, c2)
         bgGradientEffect.Rotation = tonumber(CONFIG.CustomGradientAngle) or 0

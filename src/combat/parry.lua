@@ -4,52 +4,55 @@ local function releaseBlock(reason)
         return
     end
     state.heldBlock = false
-    state.blockReleaseAt = 0
+    state.guard = nil
     if Block then
         local ok, err = pcall(Block.Unblock)
         if not ok then
             log("[Gakuran AC] Block.Unblock erro:", err)
         elseif reason then
-            log("Unblock (" .. tostring(reason) .. ")")
+            cvhubDiag(state, CONFIG.Debug, "UNBLOCK " .. tostring(reason))
         end
     end
 end
 
-local function pressBlock(kind, releaseAt, attacker)
-    if not Block or not CONFIG.AutoParry then
+-- Levanta a guarda pro golpe. false = o jogo não deixa agora (o motivo fica em hit.why
+-- e o loop tenta de novo no próximo quadro).
+local function pressBlock(hit, now, char)
+    local evasive = state.modEvasive
+    if evasive == nil then
+        evasive = safeRequirePath(ReplicatedStorage, { "CombatSystemClient", "Combat", "Base", "Evasive" }) or false
+        state.modEvasive = evasive
+    end
+    local okDash, dashing = pcall(function()
+        return evasive and evasive.IsDashActive()
+    end)
+    local mode, why = cvhubBlockGate(char, okDash and dashing == true)
+    if not mode then
+        hit.why, hit.heldUp = why, why
+        return false
+    end
+    if now < (state.blockRetryAt or 0) then
         return false
     end
 
-    local char = getLocalChar()
-    if not char or not canUseCombat(char) then
-        return false
-    end
-    if not state.heldBlock and char:GetAttribute("Blocking") == true then
-        -- Já existe um bloqueio ativo (provavelmente o jogador segurando F).
-        -- Não mexemos nele para não atrapalhar o input manual.
-        return false
-    end
-
-    if attacker and state.blatantTurn then
-        pcall(state.blatantTurn.start, attacker)
+    if hit.src and state.blatantTurn then
+        pcall(state.blatantTurn.start, hit.src)
     end
     local ok, err = pcall(Block.Block)
-    if not ok then
-        log("[Gakuran AC] Block.Block erro:", err)
+    if not ok or (mode == "normal" and char:GetAttribute("Blocking") ~= true) then
+        -- Recusou por algo que só o Block.lua sabe (ex.: 2 s depois de quebrarem a guarda).
+        -- O Unblock limpa a hora do aperto, senão a próxima tentativa iria com hora velha.
+        pcall(Block.Unblock)
+        state.blockRetryAt = now + 0.03
+        hit.why = "o jogo recusou a guarda"
+        hit.heldUp = hit.why
+        cvhubDiag(state, CONFIG.Debug, "BLOCK_REFUSED mode=" .. mode .. " err=" .. tostring(not ok and err or nil))
         return false
     end
-    -- Block.Block() retorna sem erro quando BlockCooldown esta ativo. Nesse
-    -- caso devolvemos false para o heartbeat tentar de novo no proximo frame
-    -- (importante em multi-hits: o 2o hit pode cair ~0.4s depois do 1o).
-    if char:GetAttribute("BlockCooldown") == true then
-        cvhubDiag(state, CONFIG.Debug, string.format(
-            "BLOCK_REFUSED kind=%s cooldown=%s blocking=%s stunned=%s parryBuf=%s guardBroken=%s",
-            tostring(kind), tostring(char:GetAttribute("BlockCooldown")),
-            tostring(char:GetAttribute("Blocking")), tostring(char:GetAttribute("Stunned")),
-            tostring(char:GetAttribute("ParryBuffered")), tostring(char:GetAttribute("GuardBroken"))
-        ))
-        return false
-    end
+
+    -- Primeiro de tudo: se algo abaixo falhar, o loop ainda sabe que tem guarda pra soltar.
+    state.heldBlock = true
+    state.guard = { at = now, mode = mode, covers = {}, defended = false, idle = not char:GetAttribute("CantAnything") }
 
     -- Mantem o mesmo "credito" de input que o CombatInputReplication do jogo grava.
     local credit = rawget(_G, "__GakuranAcCombatInputCreditAt")
@@ -58,63 +61,72 @@ local function pressBlock(kind, releaseAt, attacker)
         rawset(_G, "__GakuranAcCombatInputCreditAt", credit)
     end
     credit["Block.Activated"] = (type(tick) == "function") and tick() or os.clock()
-
-    local now = serverNow()
-    state.heldBlock = true
-    state.blockStartedAt = now
-    state.blockReleaseAt = releaseAt or (now + 0.3)
-    cvhubDiag(state, CONFIG.Debug, string.format(
-        "BLOCK_PRESS kind=%s now=%.3f blockingAttr=%s equip=%s guard=%s parryDisabled=%s",
-        tostring(kind), now, tostring(char:GetAttribute("Blocking")), tostring(char:GetAttribute("Equip")),
-        tostring(char:GetAttribute("GuardBroken")), tostring(char:GetAttribute("ParryWindowDisabled"))
-    ))
-    -- Obs.: o próprio Block.lua, depois de min(ping*2+0.2, 0.7)s, limpa o
-    -- atributo "Blocking" sozinho se o servidor não confirmar (BlockAck).
-    -- Não precisamos de verificação extra aqui; apenas seguramos até
-    -- blockReleaseAt e então chamamos Block.Unblock().
+    cvhubDiag(state, CONFIG.Debug, string.format("BLOCK_PRESS %s de %s modo=%s hitEm=%.3f",
+        hit.kind, tostring(hit.name), mode, hit.t - now))
     return true
 end
 
-local function addHit(hitTime, tail, kind, src, fallback, fov, combo)
-    if type(hitTime) ~= "number" or hitTime ~= hitTime then
+-- A guarda é precisa agora (alta esperando golpe, ou prestes a subir)? O counter espera.
+local function parryBusy(now)
+    for _, h in ipairs(state.guard and state.guard.covers or {}) do
+        if not h.result and now <= h.contact + 0.05 then
+            return true
+        end
+    end
+    local lead = state.tune.lead(cvhubLatency(state, getPing)) + 0.02
+    for _, h in ipairs(state.hits) do
+        if h.contact and not h.pressedAt and not h.why and not h.miss
+            and now >= h.contact - lead and now <= h.contact + 0.05 then
+            return true
+        end
+    end
+    return false
+end
+
+-- Registra um golpe que está vindo. hit = { kind = "M1"|"Crit", src, key, t0 = hora prevista
+-- no servidor, dur, shape, combo, index, count, fallback, skip = motivo pra ignorar,
+-- far = longe demais até pro console }.
+-- Todos ficam em state.incoming (pro console e pro auto tune); em state.hits só os que
+-- podem levantar a guarda.
+local function addHit(hit)
+    local now = serverNow()
+    if type(hit.t0) ~= "number" or hit.t0 ~= hit.t0 or hit.t0 < now - 0.15 or hit.t0 > now + 3 then
         return
     end
-
-    local now = serverNow()
-    if hitTime < now - 0.05 then
-        return -- golpe já passou
-    end
-    if hitTime > now + 2.5 then
-        return -- longe demais (lixo/outro contexto)
-    end
-
-    -- Remove hit de fallback do mesmo personagem (o broadcast é mais preciso)
-    if not fallback and src then
-        for i = #state.hits, 1, -1 do
-            local h = state.hits[i]
-            if h.fallback and h.src == src then
-                table.remove(state.hits, i)
+    local incoming = state.incoming
+    for i = #incoming, 1, -1 do
+        local h = incoming[i]
+        if h.src == hit.src and h.kind == hit.kind and not h.result then
+            local same = math.abs(h.t0 - hit.t0) < 0.02
+            if same and h.fallback == hit.fallback then
+                return
+            elseif h.fallback and not hit.fallback and math.abs(h.t0 - hit.t0) < 0.6 then
+                -- O aviso do servidor é mais preciso que o palpite pela animação/atributo.
+                table.remove(incoming, i)
+                for _, list in ipairs({ state.hits, state.skipped }) do
+                    local at = table.find(list, h)
+                    if at then
+                        table.remove(list, at)
+                    end
+                end
+            elseif hit.fallback and not h.fallback and math.abs(h.t0 - hit.t0) < 0.3 then
+                return
             end
         end
     end
 
-    -- Dedupe (mesmo tipo e mesmo instante)
-    for _, h in ipairs(state.hits) do
-        if h.kind == kind and math.abs(h.t - hitTime) < 0.02 then
-            return
-        end
-    end
-
+    hit.name = hit.src.Name
+    hit.t = hit.t0 + state.tune.bias(hit.key)
     local missChance = math.clamp(tonumber(CONFIG.ParryMissChance) or 0, 0, 100)
-    state.hits[#state.hits + 1] = {
-        t = hitTime,
-        tail = math.max(0.02, tail or msToSec(CONFIG.BlockHoldAfterHitMs)),
-        kind = kind or "?",
-        src = src,
-        fallback = fallback and true or false,
-        fov = (type(fov) == "number") and fov or CONFIG.ParryFOV,
-        combo = combo,
-        miss = (missChance > 0) and (math.random() * 100 < missChance) or false,
-    }
+    hit.miss = missChance > 0 and math.random() * 100 < missChance
+    hit.why = hit.skip
+    incoming[#incoming + 1] = hit
+    if #incoming > 150 then
+        table.remove(incoming, 1)
+    end
+    if not hit.skip then
+        state.hits[#state.hits + 1] = hit
+    elseif not hit.far then
+        state.skipped[#state.skipped + 1] = hit   -- só pra aparecer no console quando passar
+    end
 end
-
